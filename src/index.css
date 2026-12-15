@@ -1,0 +1,274 @@
+@import "tailwindcss";
+
+:root {
+  --font-rounded: ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, sans-serif;
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+html {
+  background: #fffbf2;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-rounded);
+  background: #fffbf2;
+  color: #2b2a3b;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+input,
+textarea,
+select {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+
+img,
+svg {
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+
+/* ── Keyframes ─────────────────────────────────────────────────────────── */
+
+@keyframes tilePop {
+  0% {
+    transform: scale(0.86) rotate(-2deg);
+  }
+  45% {
+    transform: scale(1.14) rotate(1.5deg);
+  }
+  75% {
+    transform: scale(0.97) rotate(-0.5deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes soundWave {
+  0% {
+    transform: scale(0.82);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.6);
+    opacity: 0;
+  }
+}
+
+@keyframes goldenSweep {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateX(240%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes hintBounce {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes confettiFall {
+  0% {
+    transform: translate3d(0, -12vh, 0) rotate(0deg);
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--confetti-drift, 0px), 112vh, 0) rotate(var(--confetti-spin, 720deg));
+    opacity: 0;
+  }
+}
+
+@keyframes wordGlow {
+  0% {
+    box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.35), 0 5px 0 var(--tile-depth, rgba(0, 0, 0, 0.12));
+  }
+  100% {
+    box-shadow: 0 0 22px 8px rgba(250, 204, 21, 0.75), 0 5px 0 var(--tile-depth, rgba(0, 0, 0, 0.12));
+  }
+}
+
+@keyframes popIn {
+  0% {
+    transform: scale(0.6) translateY(8px);
+    opacity: 0;
+  }
+  65% {
+    transform: scale(1.08) translateY(-2px);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes tabPulse {
+  0% {
+    transform: scale(1);
+    opacity: 0.95;
+  }
+  50% {
+    transform: scale(1.14);
+    opacity: 0.35;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+}
+
+@keyframes wiggle {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-6px);
+  }
+  75% {
+    transform: translateX(6px);
+  }
+}
+
+@keyframes slowSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ── Animation utilities ───────────────────────────────────────────────── */
+
+.animate-tile-pop {
+  animation: tilePop 0.4s cubic-bezier(0.2, 1.35, 0.4, 1);
+}
+
+.animate-sound-wave {
+  animation: soundWave 0.6s ease-out forwards;
+}
+
+.animate-golden-sweep {
+  animation: goldenSweep 0.8s ease-in-out both;
+}
+
+.animate-hint-bounce {
+  animation: hintBounce 1.15s ease-in-out infinite;
+}
+
+.animate-confetti-fall {
+  animation: confettiFall var(--confetti-duration, 2.2s) cubic-bezier(0.15, 0.6, 0.4, 1)
+    var(--confetti-delay, 0s) forwards;
+}
+
+.animate-word-glow {
+  animation: wordGlow 0.55s ease-in-out infinite alternate;
+}
+
+.animate-pop-in {
+  animation: popIn 0.35s cubic-bezier(0.2, 1.3, 0.4, 1) both;
+}
+
+.animate-tab-pulse {
+  animation: tabPulse 0.75s ease-in-out infinite;
+}
+
+.animate-wiggle {
+  animation: wiggle 0.3s ease-in-out;
+}
+
+/* ── Tactile 3D press utilities ────────────────────────────────────────── */
+
+.tile-3d {
+  transition:
+    transform 90ms ease,
+    box-shadow 90ms ease,
+    filter 120ms ease;
+  touch-action: none;
+}
+
+.tile-3d:active {
+  transform: translateY(3px) scale(0.98);
+  filter: brightness(0.98);
+}
+
+.btn-3d {
+  transition:
+    transform 90ms ease,
+    box-shadow 90ms ease,
+    filter 120ms ease;
+  box-shadow: 0 4px 0 var(--btn-depth, rgba(0, 0, 0, 0.18));
+  touch-action: manipulation;
+}
+
+.btn-3d:hover {
+  filter: brightness(1.03);
+}
+
+.btn-3d:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 var(--btn-depth, rgba(0, 0, 0, 0.18));
+}
+
+.btn-3d:disabled {
+  opacity: 0.45;
+  cursor: default;
+  box-shadow: 0 2px 0 var(--btn-depth, rgba(0, 0, 0, 0.12));
+}
+
+.btn-3d:focus-visible,
+.tile-3d:focus-visible {
+  outline: 3px solid #fbbf24;
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbar for parent studio lists */
+.soft-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+  -webkit-overflow-scrolling: touch;
+}
+
+.soft-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.soft-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.5);
+  border-radius: 9999px;
+}
