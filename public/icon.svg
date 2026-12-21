@@ -13,19 +13,12 @@
       <stop offset="0%" stop-color="#FFFFFF" />
       <stop offset="100%" stop-color="#FFF5E4" />
     </linearGradient>
-    <linearGradient id="letterGrad" gradientUnits="userSpaceOnUse" x1="142" y1="134" x2="260" y2="296">
+    <linearGradient id="letterGrad" gradientUnits="userSpaceOnUse" x1="126" y1="158" x2="274" y2="348">
       <stop offset="0%" stop-color="#3B82F6" />
       <stop offset="100%" stop-color="#1D4ED8" />
     </linearGradient>
-    <linearGradient id="railFill" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#FEF08A" />
-      <stop offset="100%" stop-color="#FACC15" />
-    </linearGradient>
     <filter id="tileShadow" x="-18%" y="-18%" width="136%" height="142%">
-      <feDropShadow dx="0" dy="16" stdDeviation="14" flood-color="#9F1239" flood-opacity="0.28" />
-    </filter>
-    <filter id="starShadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#9F1239" flood-opacity="0.28" />
+      <feDropShadow dx="0" dy="18" stdDeviation="14" flood-color="#9F1239" flood-opacity="0.28" />
     </filter>
   </defs>
 
@@ -44,28 +37,28 @@
     stroke-width="8"
   />
 
-  <!-- Playful tilted 3D letter tile with rounded A -->
-  <g transform="rotate(-5 218 220)" filter="url(#tileShadow)">
+  <!-- Centered playful tilted 3D letter tile with rounded A -->
+  <g transform="rotate(-5 204 256)" filter="url(#tileShadow)">
     <!-- 3D bottom ledge -->
-    <rect x="74" y="96" width="280" height="276" rx="64" fill="#F0CFA6" />
+    <rect x="58" y="114" width="296" height="296" rx="68" fill="#F0CFA6" />
     <!-- Main creamy face -->
-    <rect x="74" y="76" width="280" height="276" rx="64" fill="url(#tileFace)" />
+    <rect x="58" y="92" width="296" height="296" rx="68" fill="url(#tileFace)" />
     <rect
-      x="78"
-      y="80"
-      width="272"
-      height="268"
-      rx="60"
+      x="62"
+      y="96"
+      width="288"
+      height="288"
+      rx="64"
       fill="none"
       stroke="#FFFFFF"
       stroke-width="6"
     />
     <!-- Bold friendly rounded uppercase A -->
     <path
-      d="M 142 292 L 214 134 L 286 292 M 168 250 L 260 250"
+      d="M 128 326 L 206 154 L 284 326 M 157 279 L 255 279"
       fill="none"
       stroke="url(#letterGrad)"
-      stroke-width="44"
+      stroke-width="48"
       stroke-linecap="round"
       stroke-linejoin="round"
     />
@@ -73,22 +66,7 @@
 
   <!-- Crisp sound wave arcs -->
   <g fill="none" stroke-linecap="round">
-    <path d="M 382 148 A 74 74 0 0 1 394 252" stroke="#FEF08A" stroke-width="32" />
-    <path d="M 426 106 A 132 132 0 0 1 444 294" stroke="#FFFFFF" stroke-width="32" stroke-opacity="0.95" />
-  </g>
-
-  <!-- Signature SoundSlide rail + glowing star thumb -->
-  <rect x="74" y="404" width="364" height="44" rx="22" fill="#9F1239" fill-opacity="0.26" />
-  <rect x="80" y="410" width="290" height="32" rx="16" fill="url(#railFill)" />
-  <g filter="url(#starShadow)">
-    <circle cx="378" cy="426" r="42" fill="#FFFFFF" />
-    <circle cx="378" cy="426" r="33" fill="#FACC15" />
-    <path
-      d="M 378 402 L 384.6 415.4 L 399.4 417.6 L 388.7 428 L 391.2 442.8 L 378 435.8 L 364.8 442.8 L 367.3 428 L 356.6 417.6 L 371.4 415.4 Z"
-      fill="#FFFBEB"
-      stroke="#FFFBEB"
-      stroke-width="2"
-      stroke-linejoin="round"
-    />
+    <path d="M 384 188 A 78 78 0 0 1 394 316" stroke="#FEF08A" stroke-width="34" />
+    <path d="M 430 144 A 140 140 0 0 1 446 360" stroke="#FFFFFF" stroke-width="34" stroke-opacity="0.95" />
   </g>
 </svg>
