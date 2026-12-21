@@ -1,5 +1,14 @@
 @import "tailwindcss";
 
+/*
+ * Wide-screen (side-by-side) layout:
+ * - landscape iPads (1024x768, 1180x820, 1194x834)
+ * - laptops (1280x720, 1366x768, 1440x900, 1512x982)
+ * - desktops and wide split windows
+ * Stays stacked on portrait iPads (768x1024, 820x1180) and portrait phones.
+ */
+@custom-variant wide (@media (min-width: 880px) and (min-aspect-ratio: 11/10));
+
 :root {
   --font-rounded: ui-rounded, 'SF Pro Rounded', 'Nunito', system-ui, sans-serif;
   color-scheme: light;

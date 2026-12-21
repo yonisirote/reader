@@ -30,7 +30,7 @@ import {
 
 interface WordTrackProps {
   wordTiles: WordTileInstance[];
-  trackRef: RefObject<HTMLDivElement | null>;
+  trackRef: RefObject<HTMLElement | null>;
   isUppercase: boolean;
   showPictureHints: boolean;
   autoBlendOnSlide: boolean;
@@ -468,12 +468,16 @@ export default function WordTrack({
 
   return (
     <section
+      ref={trackRef}
       aria-label="Word building track"
-      className="rounded-[32px] border-2 border-white bg-gradient-to-b from-white/95 to-[#FFF8EE]/95 p-2.5 shadow-[0_8px_26px_rgba(180,120,60,0.12)] sm:p-4"
+      className={`shrink-0 rounded-[32px] border-2 border-white bg-gradient-to-b from-white/95 to-[#FFF8EE]/95 p-2.5 shadow-[0_8px_26px_rgba(180,120,60,0.12)] transition-shadow duration-150 sm:p-4 wide:p-3.5 ${
+        dropInsertIndex !== null
+          ? 'ring-4 ring-[#FBBF24] ring-offset-2 ring-offset-[#FFFBF2] shadow-[0_0_30px_rgba(251,191,36,0.55)]'
+          : ''
+      }`}
     >
       <div
-        ref={trackRef}
-        className="relative flex min-h-[112px] w-full touch-none select-none items-center justify-center rounded-[24px] px-1 py-2 sm:min-h-[132px]"
+        className="relative flex min-h-[112px] w-full touch-none select-none items-center justify-center rounded-[24px] px-1 py-2 sm:min-h-[132px] wide:min-h-[104px]"
         onPointerDown={(e) => handleSurfacePointerDown(e, false)}
         onPointerMove={handleSurfacePointerMove}
         onPointerUp={handleSurfacePointerUp}

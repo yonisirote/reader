@@ -15,7 +15,7 @@ export default function Header({
 }: HeaderProps) {
   return (
     <header className="w-full px-2 pb-1.5 pt-[max(0.5rem,env(safe-area-inset-top))] sm:px-4 sm:pt-3">
-      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-2 gap-y-1.5 rounded-[26px] border-2 border-white bg-white/90 px-2.5 py-2 shadow-[0_6px_20px_rgba(180,120,60,0.12)] sm:flex-nowrap sm:px-4">
+      <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-2 gap-y-1.5 rounded-[26px] border-2 border-white bg-white/90 px-2.5 py-2 shadow-[0_6px_20px_rgba(180,120,60,0.12)] sm:flex-nowrap sm:px-4 wide:max-w-[1440px] wide:py-1.5">
         <div className="flex shrink-0 items-center gap-1.5">
           <span
             aria-hidden="true"

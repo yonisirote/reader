@@ -91,7 +91,7 @@ export default function BuildWordChallenge({
   return (
     <section
       aria-label="Build the Word challenge"
-      className="rounded-[28px] border-2 border-white bg-gradient-to-r from-[#EFF6FF] via-[#FFFFFF] to-[#F5F3FF] p-2.5 shadow-[0_6px_20px_rgba(80,100,160,0.12)] sm:p-3.5"
+      className="shrink-0 rounded-[28px] border-2 border-white bg-gradient-to-r from-[#EFF6FF] via-[#FFFFFF] to-[#F5F3FF] p-2.5 shadow-[0_6px_20px_rgba(80,100,160,0.12)] sm:p-3.5 wide:p-2.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1 rounded-full bg-white/85 p-1 shadow-inner">
@@ -126,7 +126,7 @@ export default function BuildWordChallenge({
       <div className="mt-2.5 flex flex-wrap items-center gap-2.5 sm:flex-nowrap sm:gap-3.5">
         <div
           aria-label={targetWord.word}
-          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[22px] border-2 border-white bg-white/90 text-4xl shadow-[0_5px_0_#E2D6C6] sm:h-20 sm:w-20 sm:text-5xl"
+          className="flex h-16 w-16 shrink-0 items-center justify-center rounded-[22px] border-2 border-white bg-white/90 text-4xl shadow-[0_5px_0_#E2D6C6] sm:h-20 sm:w-20 sm:text-5xl wide:h-14 wide:w-14 wide:text-3xl"
         >
           {targetWord.emoji}
         </div>
@@ -171,7 +171,7 @@ export default function BuildWordChallenge({
                     <span className="rounded-md bg-[#FFFBEB] px-1.5 py-0.5 font-black text-[#B45309] ring-2 ring-[#FDE68A]">
                       {TAB_LABELS[nextTab]}
                     </span>{' '}
-                    tab! 👇
+                    tab! ✨
                   </span>
                 </span>
               ) : hasExtraTiles ? (

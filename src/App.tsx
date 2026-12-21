@@ -125,7 +125,7 @@ export default function App() {
   const [drag, setDrag] = useState<DragState | null>(null);
   const [dropInsertIndex, setDropInsertIndex] = useState<number | null>(null);
 
-  const wordTrackRef = useRef<HTMLDivElement | null>(null);
+  const wordTrackRef = useRef<HTMLElement | null>(null);
   const dragRef = useRef<DragState | null>(null);
   const instanceCounterRef = useRef(0);
   const pulseKeyRef = useRef(0);
@@ -350,7 +350,7 @@ export default function App() {
 
   return (
     <div
-      className="relative flex min-h-dvh w-full flex-col overflow-x-hidden bg-[#FFFBF2] text-[#2B2A3B]"
+      className="relative flex min-h-dvh w-full flex-col overflow-x-hidden bg-[#FFFBF2] text-[#2B2A3B] wide:h-dvh wide:overflow-hidden"
       onPointerDownCapture={() => unlock()}
     >
       {/* Soft playful background decoration */}
@@ -360,7 +360,7 @@ export default function App() {
         <div className="absolute -bottom-28 left-1/3 h-80 w-80 rounded-full bg-[#EDE9FE] opacity-45 blur-2xl" />
       </div>
 
-      <div className="relative z-10 flex min-h-dvh w-full flex-col">
+      <div className="relative z-10 flex min-h-dvh w-full flex-col wide:h-dvh wide:overflow-hidden">
         <Header
           mode={mode}
           onModeChange={handleModeChange}
@@ -369,49 +369,57 @@ export default function App() {
           onOpenParent={() => setIsParentOpen(true)}
         />
 
-        <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-2.5 px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-4">
-          {mode === 'challenge' && targetWord && (
-            <BuildWordChallenge
-              level={challengeLevel}
-              onLevelChange={handleLevelChange}
-              targetWord={targetWord}
-              wordTiles={wordTiles}
-              challengeSolved={challengeSolved}
-              stars={stars}
-              isUppercase={settings.isUppercase}
-              onNextWord={handleNextWord}
-              onPulseTab={handlePulseTab}
-            />
-          )}
+        <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-2.5 px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:gap-3 sm:px-4 wide:grid wide:min-h-0 wide:max-w-[1440px] wide:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)] wide:items-stretch wide:gap-4 wide:overflow-hidden">
+          <div className="flex flex-col wide:min-h-0 wide:overflow-y-auto wide:px-1 wide:py-1">
+            <div className="flex flex-col gap-2.5 wide:my-auto">
+              {mode === 'challenge' && targetWord && (
+                <BuildWordChallenge
+                  level={challengeLevel}
+                  onLevelChange={handleLevelChange}
+                  targetWord={targetWord}
+                  wordTiles={wordTiles}
+                  challengeSolved={challengeSolved}
+                  stars={stars}
+                  isUppercase={settings.isUppercase}
+                  onNextWord={handleNextWord}
+                  onPulseTab={handlePulseTab}
+                />
+              )}
 
-          <WordTrack
-            wordTiles={wordTiles}
-            trackRef={wordTrackRef}
-            isUppercase={settings.isUppercase}
-            showPictureHints={settings.showPictureHints}
-            autoBlendOnSlide={settings.autoBlendOnSlide}
-            dropInsertIndex={dropInsertIndex}
-            onRemoveTile={handleRemoveTile}
-            onClearTiles={handleClearTiles}
-            onCycleVariant={handleCycleVariant}
-            onWordRead={handleWordRead}
-          />
+              <WordTrack
+                wordTiles={wordTiles}
+                trackRef={wordTrackRef}
+                isUppercase={settings.isUppercase}
+                showPictureHints={settings.showPictureHints}
+                autoBlendOnSlide={settings.autoBlendOnSlide}
+                dropInsertIndex={dropInsertIndex}
+                onRemoveTile={handleRemoveTile}
+                onClearTiles={handleClearTiles}
+                onCycleVariant={handleCycleVariant}
+                onWordRead={handleWordRead}
+              />
+            </div>
+          </div>
 
-          <LetterBank
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            isUppercase={settings.isUppercase}
-            showPictureHints={settings.showPictureHints}
-            tapAddsToWord={settings.tapAddsToWord}
-            lastTappedTile={lastTappedTile}
-            pulseTab={pulseTab}
-            onTileTap={handleBankTileTap}
-            onAddLastTapped={handleAddLastTapped}
-            onDragStart={handleDragStart}
-            onDragMove={handleDragMove}
-            onDragEnd={handleDragEnd}
-            onDragCancel={handleDragCancel}
-          />
+          <div className="wide:flex wide:min-h-0 wide:flex-col wide:overflow-y-auto wide:px-1 wide:py-1">
+            <div className="wide:my-auto">
+              <LetterBank
+                activeTab={activeTab}
+                onTabChange={setActiveTab}
+                isUppercase={settings.isUppercase}
+                showPictureHints={settings.showPictureHints}
+                tapAddsToWord={settings.tapAddsToWord}
+                lastTappedTile={lastTappedTile}
+                pulseTab={pulseTab}
+                onTileTap={handleBankTileTap}
+                onAddLastTapped={handleAddLastTapped}
+                onDragStart={handleDragStart}
+                onDragMove={handleDragMove}
+                onDragEnd={handleDragEnd}
+                onDragCancel={handleDragCancel}
+              />
+            </div>
+          </div>
         </main>
       </div>
 

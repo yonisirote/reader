@@ -68,6 +68,23 @@ const CATEGORY_STYLE: Record<
 
 const DRAG_THRESHOLD_PX = 14;
 
+const GRID_COLS_BY_TAB: Record<BankTab, string> = {
+  // 26 tiles → 7 + 7 + 7 + 5 (4 rows)
+  alphabet: 'grid-cols-6 sm:grid-cols-8 md:grid-cols-9 lg:grid-cols-10 wide:grid-cols-7',
+  // 8 tiles → 4 + 4 (2 rows)
+  digraphs: 'grid-cols-4 sm:grid-cols-4 wide:grid-cols-4',
+  // 16 tiles → 4 + 4 + 4 + 4 (4 rows)
+  vowel_teams: 'grid-cols-4 sm:grid-cols-6 wide:grid-cols-4',
+};
+
+// In side-by-side wide mode, tile height must be capped by viewport height so
+// all rows always fit inside 100dvh (e.g. 1280x720 laptop or wider screens).
+const TILE_HEIGHT_BY_TAB: Record<BankTab, string> = {
+  alphabet: 'wide:aspect-auto wide:h-[clamp(60px,11.5vh,92px)]',
+  digraphs: 'wide:aspect-auto wide:h-[clamp(76px,16vh,118px)]',
+  vowel_teams: 'wide:aspect-auto wide:h-[clamp(60px,11.5vh,92px)]',
+};
+
 interface ActivePointerDrag {
   pointerId: number;
   tileId: string;
@@ -184,7 +201,7 @@ export default function LetterBank({
   return (
     <section
       aria-label="Sound letter bank"
-      className="flex flex-col gap-2 rounded-[30px] border-2 border-white bg-white/80 p-2.5 shadow-[0_8px_24px_rgba(180,120,60,0.12)] sm:gap-2.5 sm:p-3.5"
+      className="flex shrink-0 flex-col gap-2 rounded-[30px] border-2 border-white bg-white/80 p-2.5 shadow-[0_8px_24px_rgba(180,120,60,0.12)] sm:gap-2.5 sm:p-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
@@ -223,7 +240,7 @@ export default function LetterBank({
         <p className="hidden text-xs font-bold text-[#A89A8C] sm:block">
           {tapAddsToWord
             ? 'Tap a letter to hear it and add it to your word ✨'
-            : 'Tap to hear · drag up to build a word ✨'}
+            : 'Tap to hear · drag to build a word ✨'}
         </p>
       </div>
 
@@ -255,7 +272,7 @@ export default function LetterBank({
           </div>
         ) : (
           <p className="flex-1 text-sm font-bold leading-tight text-[#9A6B4C] sm:text-base">
-            👆 Tap a letter to hear its sound — or drag it up to build a word!
+            👆 Tap a letter to hear its sound — or drag it to build a word!
           </p>
         )}
 
@@ -272,7 +289,9 @@ export default function LetterBank({
       </div>
 
       {/* Letter tiles */}
-      <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-8 sm:gap-2 md:grid-cols-9 lg:grid-cols-10">
+      <div
+        className={`grid gap-1.5 sm:gap-2 wide:gap-2 ${GRID_COLS_BY_TAB[activeTab]}`}
+      >
         {tiles.map((tile) => {
           const isSelected = lastTappedTile?.tileId === tile.id;
           const variantIndex =
@@ -299,8 +318,10 @@ export default function LetterBank({
               onPointerCancel={handleTilePointerCancel}
               onContextMenu={(e) => e.preventDefault()}
               className={`tile-3d relative flex aspect-[1/1.06] w-full touch-none select-none items-center justify-center rounded-2xl border-[3px] font-black leading-none transition-opacity ${
-                isDragging ? 'opacity-35' : ''
-              } ${isSelected ? 'z-10 ring-4 ring-[#FBBF24] ring-offset-1' : ''}`}
+                TILE_HEIGHT_BY_TAB[activeTab]
+              } ${isDragging ? 'opacity-35' : ''} ${
+                isSelected ? 'z-10 ring-4 ring-[#FBBF24] ring-offset-1' : ''
+              }`}
               style={{
                 background: style.bg,
                 borderColor: style.border,
@@ -311,7 +332,7 @@ export default function LetterBank({
               {showPictureHints && (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute left-1 top-1 text-[clamp(0.6rem,2vw,0.95rem)] leading-none opacity-90"
+                  className="pointer-events-none absolute left-1 top-1 text-[clamp(0.6rem,2vw,0.95rem)] leading-none opacity-90 wide:text-[clamp(0.55rem,1.8vh,0.9rem)]"
                 >
                   {currentPhoneme.emoji}
                 </span>
@@ -320,8 +341,8 @@ export default function LetterBank({
                 aria-hidden="true"
                 className={
                   isLong
-                    ? 'text-[clamp(1rem,3.8vw,1.9rem)] tracking-tight'
-                    : 'text-[clamp(1.35rem,5vw,2.35rem)]'
+                    ? 'text-[clamp(1rem,3.8vw,1.9rem)] tracking-tight wide:text-[clamp(0.9rem,2.6vh,1.8rem)]'
+                    : 'text-[clamp(1.35rem,5vw,2.35rem)] wide:text-[clamp(1.15rem,3.2vh,2.3rem)]'
                 }
               >
                 {grapheme}
