@@ -1,4 +1,4 @@
-const CACHE_NAME = 'soundslide-v3';
+const CACHE_NAME = 'soundslide-v4';
 const BASE_URL = new URL('./', self.location.href);
 const BASE_PATH = BASE_URL.pathname;
 const INDEX_SHELL_URL = new URL('./', BASE_URL).href;
