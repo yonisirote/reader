@@ -99,7 +99,6 @@ export default function LetterBank({
   onTabChange,
   isUppercase,
   showPictureHints,
-  tapAddsToWord,
   lastTappedTile,
   pulseTab,
   onTileTap,
@@ -129,7 +128,6 @@ export default function LetterBank({
       : null;
   const lastGrapheme = lastTileDef ? formatGrapheme(lastTileDef.grapheme, isUppercase) : '';
   const lastSoundCount = lastTileDef?.phonemeIds.length ?? 0;
-  const moreSounds = Math.max(0, lastSoundCount - 1);
 
   const handleTilePointerDown = (
     e: ReactPointerEvent<HTMLButtonElement>,
@@ -203,7 +201,7 @@ export default function LetterBank({
       aria-label="Sound letter bank"
       className="flex shrink-0 flex-col gap-2 rounded-[30px] border-2 border-white bg-white/80 p-2.5 shadow-[0_8px_24px_rgba(180,120,60,0.12)] sm:gap-2.5 sm:p-3.5"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex min-h-[44px] flex-wrap items-center justify-between gap-2">
         <div
           role="tablist"
           aria-label="Letter bank tabs"
@@ -237,54 +235,36 @@ export default function LetterBank({
             );
           })}
         </div>
-        <p className="hidden text-xs font-bold text-[#A89A8C] sm:block">
-          {tapAddsToWord
-            ? 'Tap a letter to hear it and add it to your word ✨'
-            : 'Tap to hear · drag to build a word ✨'}
-        </p>
-      </div>
-
-      {/* Sound Feedback Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-[#FFE4C4] bg-[#FFF8EE] px-3 py-2">
-        {lastPhoneme && lastTileDef ? (
-          <div className="min-w-0 flex-1">
-            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-sm font-extrabold leading-tight text-[#3F3D56] sm:text-base">
-              <span
-                className="inline-flex min-w-8 items-center justify-center rounded-lg border-2 px-1.5 py-0.5 text-sm font-black"
-                style={{
-                  background: CATEGORY_STYLE[lastTileDef.category].bg,
-                  borderColor: CATEGORY_STYLE[lastTileDef.category].border,
-                  color: CATEGORY_STYLE[lastTileDef.category].text,
-                }}
-              >
-                {lastGrapheme}
-              </span>
-              <span>
-                · {lastPhoneme.label} {lastPhoneme.ipa} as in {lastPhoneme.exampleWord}{' '}
-                {lastPhoneme.emoji}
-              </span>
-            </p>
-            {moreSounds > 0 && (
-              <p className="mt-0.5 text-xs font-bold text-[#9A6B4C]">
-                (Tap again for {moreSounds} more sound{moreSounds === 1 ? '' : 's'}!)
-              </p>
-            )}
-          </div>
-        ) : (
-          <p className="flex-1 text-sm font-bold leading-tight text-[#9A6B4C] sm:text-base">
-            👆 Tap a letter to hear its sound — or drag it to build a word!
-          </p>
-        )}
-
         {lastTappedTile && lastTileDef && lastPhoneme && (
-          <button
-            type="button"
-            onClick={onAddLastTapped}
-            className="btn-3d shrink-0 rounded-2xl border-2 border-[#6EE7B7] bg-[#10B981] px-3 py-2 text-sm font-black text-white"
-            style={{ ['--btn-depth' as string]: '#047857' }}
-          >
-            + Add [{lastGrapheme}]
-          </button>
+          <div className="ml-auto flex items-center gap-1.5 rounded-full border-2 border-[#FFE0B2] bg-[#FFF8EE] py-1 pl-2.5 pr-1">
+            <span aria-hidden="true" className="text-lg leading-none sm:text-xl">
+              {lastPhoneme.emoji}
+            </span>
+            {lastSoundCount > 1 && (
+              <span aria-hidden="true" className="flex items-center gap-1">
+                {lastTileDef.phonemeIds.map((_, index) => (
+                  <span
+                    key={index}
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      index === lastTappedTile.variantIndex
+                        ? 'bg-[#D97706]'
+                        : 'border border-[#D97706]/60 bg-transparent'
+                    }`}
+                  />
+                ))}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={onAddLastTapped}
+              aria-label={`Add ${lastGrapheme} (${lastPhoneme.label}) to word`}
+              title={`Add ${lastGrapheme} (${lastPhoneme.label}) to word`}
+              className="btn-3d rounded-full border-2 border-[#6EE7B7] bg-[#10B981] px-3 py-1.5 text-sm font-black text-white sm:text-base"
+              style={{ ['--btn-depth' as string]: '#047857' }}
+            >
+              + {lastGrapheme}
+            </button>
+          </div>
         )}
       </div>
 

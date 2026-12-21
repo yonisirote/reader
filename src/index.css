@@ -175,6 +175,16 @@ svg {
   }
 }
 
+@keyframes slideNudge {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(14px);
+  }
+}
+
 @keyframes slowSpin {
   to {
     transform: rotate(360deg);
@@ -197,6 +207,10 @@ svg {
 
 .animate-hint-bounce {
   animation: hintBounce 1.15s ease-in-out infinite;
+}
+
+.animate-slide-nudge {
+  animation: slideNudge 1.6s ease-in-out infinite;
 }
 
 .animate-confetti-fall {

@@ -194,8 +194,8 @@ export default function WordTrack({
     const { entry, matchesCanonicalPronunciation } = matchBuiltWord(tiles);
     const badgeLabel =
       entry && matchesCanonicalPronunciation
-        ? `${entry.emoji} ${entry.word.toUpperCase()}!`
-        : `✨ ${getSpelledWord(tiles).toUpperCase()}!`;
+        ? `${entry.emoji} ${entry.word.toUpperCase()}`
+        : `✨ ${getSpelledWord(tiles).toUpperCase()}`;
 
     try {
       if (entry && matchesCanonicalPronunciation) {
@@ -413,8 +413,8 @@ export default function WordTrack({
     const { entry, matchesCanonicalPronunciation } = matchBuiltWord(tiles);
     const badgeLabel =
       entry && matchesCanonicalPronunciation
-        ? `${entry.emoji} ${entry.word.toUpperCase()}!`
-        : `✨ ${getSpelledWord(tiles).toUpperCase()}!`;
+        ? `${entry.emoji} ${entry.word.toUpperCase()}`
+        : `✨ ${getSpelledWord(tiles).toUpperCase()}`;
     badgeCounterRef.current += 1;
     setBadge({ label: badgeLabel, key: badgeCounterRef.current });
     onWordRead(tiles);
@@ -485,16 +485,22 @@ export default function WordTrack({
         onContextMenu={(e) => e.preventDefault()}
       >
         {tileCount === 0 ? (
-          <div className="pointer-events-none flex flex-col items-center justify-center gap-1 py-3 text-center">
-            <span aria-hidden="true" className="text-3xl sm:text-4xl">
-              🧱
-            </span>
-            <p className="text-sm font-extrabold text-[#B08968] sm:text-base">
-              Drag letters here to build a word!
-            </p>
-            <p className="text-xs font-semibold text-[#C4A98A]">
-              or tap a letter then press “+ Add”
-            </p>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none flex items-center justify-center gap-2.5 sm:gap-3.5"
+          >
+            {[0, 1, 2].map((slot) => (
+              <div
+                key={slot}
+                className="flex h-16 w-14 items-center justify-center rounded-[18px] border-[3px] border-dashed border-[#D9BE9E] bg-white/60 shadow-[inset_0_2px_6px_rgba(180,120,60,0.10)] sm:h-20 sm:w-16"
+              >
+                {slot === 1 && (
+                  <span className="animate-hint-bounce text-2xl font-black leading-none text-[#C9A47E] sm:text-3xl">
+                    +
+                  </span>
+                )}
+              </div>
+            ))}
           </div>
         ) : (
           <div
@@ -701,11 +707,15 @@ export default function WordTrack({
             />
           </div>
 
-          <span className="pointer-events-none relative z-10 flex items-center gap-1.5 whitespace-nowrap text-xs font-extrabold text-[#8A5A2B] sm:text-base">
-            <span>Slide across to read!</span>
-            <span aria-hidden="true" className={isSliding ? '' : 'animate-hint-bounce'}>
-              👉
-            </span>
+          <span
+            aria-hidden="true"
+            className="pointer-events-none relative z-10 flex w-full items-center justify-around px-3 text-xl font-black leading-none text-[#D4B28C]/80 sm:text-2xl"
+          >
+            {[0, 1, 2, 3, 4].map((chevron) => (
+              <span key={chevron} style={{ opacity: 0.45 + chevron * 0.12 }}>
+                ›
+              </span>
+            ))}
           </span>
 
           <div
@@ -720,7 +730,11 @@ export default function WordTrack({
             <span
               aria-hidden="true"
               className={`flex h-9 w-9 items-center justify-center rounded-full border-[3px] border-white bg-gradient-to-br from-[#FFD166] to-[#FF9F68] text-base shadow-[0_4px_0_#D97706,0_6px_12px_rgba(217,119,6,0.35)] sm:h-11 sm:w-11 sm:text-lg ${
-                isSliding ? 'scale-110' : 'animate-hint-bounce'
+                isSliding
+                  ? 'scale-110'
+                  : tileCount >= 2
+                    ? 'animate-slide-nudge'
+                    : 'animate-hint-bounce'
               }`}
             >
               ⭐
@@ -730,18 +744,14 @@ export default function WordTrack({
       </div>
 
       {/* Joyful blend badge */}
-      <div className="mt-1.5 flex min-h-[34px] items-center justify-center" aria-live="polite">
-        {badge ? (
+      <div className="mt-1.5 flex min-h-[36px] items-center justify-center" aria-live="polite">
+        {badge && (
           <div
             key={badge.key}
             className="animate-pop-in inline-flex items-center justify-center rounded-full border-2 border-[#FDE68A] bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] px-4 py-1 text-base font-black text-[#B45309] shadow-[0_3px_0_#FCD34D] sm:text-lg"
           >
             {badge.label}
           </div>
-        ) : (
-          <span className="text-[11px] font-semibold text-[#C0A787] sm:text-xs">
-            Tap a tile to hear its sound · slide across to blend!
-          </span>
         )}
       </div>
 
@@ -751,31 +761,36 @@ export default function WordTrack({
           type="button"
           onClick={() => void handleReadWord()}
           disabled={tileCount === 0 || isReading}
-          className="btn-3d inline-flex min-w-[150px] flex-1 items-center justify-center gap-2 rounded-2xl border-2 border-[#6EE7B7] bg-[#10B981] px-4 py-2.5 text-sm font-black text-white sm:flex-none sm:text-base"
+          aria-label="Read Word"
+          title="Read Word"
+          className={`btn-3d inline-flex min-w-[84px] flex-1 items-center justify-center rounded-2xl border-2 border-[#6EE7B7] bg-[#10B981] px-4 py-2.5 text-xl font-black text-white sm:flex-none sm:text-2xl ${
+            isReading ? 'animate-pulse' : ''
+          }`}
           style={{ ['--btn-depth' as string]: '#047857' }}
         >
           <span aria-hidden="true">🔊</span>
-          {isReading ? 'Reading…' : 'Read Word'}
         </button>
         <button
           type="button"
           onClick={handleBackspace}
           disabled={tileCount === 0 || isReading}
           aria-label="Backspace: remove last tile"
-          className="btn-3d rounded-2xl border-2 border-[#FCD9B8] bg-[#FFF8EE] px-3 py-2.5 text-sm font-extrabold text-[#A16207] sm:text-base"
+          title="Backspace"
+          className="btn-3d rounded-2xl border-2 border-[#FCD9B8] bg-[#FFF8EE] px-3.5 py-2.5 text-xl font-extrabold text-[#A16207] sm:text-2xl"
           style={{ ['--btn-depth' as string]: '#E8B98A' }}
         >
-          ⌫<span className="ml-1 hidden sm:inline">Backspace</span>
+          <span aria-hidden="true">⌫</span>
         </button>
         <button
           type="button"
           onClick={handleClear}
           disabled={tileCount === 0 || isReading}
           aria-label="Clear all tiles"
-          className="btn-3d rounded-2xl border-2 border-[#FCA5A5] bg-[#FEF2F2] px-3 py-2.5 text-sm font-extrabold text-[#B91C1C] sm:text-base"
+          title="Clear"
+          className="btn-3d rounded-2xl border-2 border-[#FCA5A5] bg-[#FEF2F2] px-3.5 py-2.5 text-xl font-extrabold text-[#B91C1C] sm:text-2xl"
           style={{ ['--btn-depth' as string]: '#F87171' }}
         >
-          🗑️<span className="ml-1 hidden sm:inline">Clear</span>
+          <span aria-hidden="true">🗑️</span>
         </button>
       </div>
     </section>
