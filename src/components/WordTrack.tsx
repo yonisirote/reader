@@ -105,7 +105,9 @@ export default function WordTrack({
   const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
   const [wholeWordGlow, setWholeWordGlow] = useState(false);
   const [goldenKey, setGoldenKey] = useState(0);
-  const [badge, setBadge] = useState<{ label: string; key: number } | null>(null);
+  const [badge, setBadge] = useState<{ emoji: string; ariaLabel: string; key: number } | null>(
+    null,
+  );
   const [pullDown, setPullDown] = useState<{ index: number; deltaY: number } | null>(null);
   const [isReading, setIsReading] = useState(false);
 
@@ -192,10 +194,9 @@ export default function WordTrack({
     triggerGoldenSweep();
 
     const { entry, matchesCanonicalPronunciation } = matchBuiltWord(tiles);
-    const badgeLabel =
-      entry && matchesCanonicalPronunciation
-        ? `${entry.emoji} ${entry.word.toUpperCase()}`
-        : `✨ ${getSpelledWord(tiles).toUpperCase()}`;
+    const badgeEmoji = entry && matchesCanonicalPronunciation ? entry.emoji : '✨';
+    const badgeAriaLabel =
+      entry && matchesCanonicalPronunciation ? entry.word : getSpelledWord(tiles);
 
     try {
       if (entry && matchesCanonicalPronunciation) {
@@ -216,7 +217,7 @@ export default function WordTrack({
       setIsReading(false);
       if (wordTilesRef.current === tiles) {
         badgeCounterRef.current += 1;
-        setBadge({ label: badgeLabel, key: badgeCounterRef.current });
+        setBadge({ emoji: badgeEmoji, ariaLabel: badgeAriaLabel, key: badgeCounterRef.current });
         onWordRead(tiles);
       }
     }
@@ -411,12 +412,11 @@ export default function WordTrack({
 
     triggerGoldenSweep();
     const { entry, matchesCanonicalPronunciation } = matchBuiltWord(tiles);
-    const badgeLabel =
-      entry && matchesCanonicalPronunciation
-        ? `${entry.emoji} ${entry.word.toUpperCase()}`
-        : `✨ ${getSpelledWord(tiles).toUpperCase()}`;
+    const badgeEmoji = entry && matchesCanonicalPronunciation ? entry.emoji : '✨';
+    const badgeAriaLabel =
+      entry && matchesCanonicalPronunciation ? entry.word : getSpelledWord(tiles);
     badgeCounterRef.current += 1;
-    setBadge({ label: badgeLabel, key: badgeCounterRef.current });
+    setBadge({ emoji: badgeEmoji, ariaLabel: badgeAriaLabel, key: badgeCounterRef.current });
     onWordRead(tiles);
   };
 
@@ -744,13 +744,14 @@ export default function WordTrack({
       </div>
 
       {/* Joyful blend badge */}
-      <div className="mt-1.5 flex min-h-[36px] items-center justify-center" aria-live="polite">
+      <div className="mt-1.5 flex min-h-[40px] items-center justify-center" aria-live="polite">
         {badge && (
           <div
             key={badge.key}
-            className="animate-pop-in inline-flex items-center justify-center rounded-full border-2 border-[#FDE68A] bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] px-4 py-1 text-base font-black text-[#B45309] shadow-[0_3px_0_#FCD34D] sm:text-lg"
+            aria-label={badge.ariaLabel}
+            className="animate-pop-in inline-flex items-center justify-center rounded-full border-2 border-[#FDE68A] bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] px-4 py-1 text-2xl leading-none shadow-[0_3px_0_#FCD34D] sm:text-3xl"
           >
-            {badge.label}
+            <span aria-hidden="true">{badge.emoji}</span>
           </div>
         )}
       </div>

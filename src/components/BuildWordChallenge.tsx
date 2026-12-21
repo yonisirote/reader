@@ -188,16 +188,6 @@ export default function BuildWordChallenge({
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
           <button
             type="button"
-            onClick={handleHearWord}
-            aria-label="Hear word"
-            title="Hear word"
-            className="btn-3d rounded-2xl border-2 border-[#93C5FD] bg-[#EFF6FF] px-3.5 py-2 text-xl font-extrabold text-[#1D4ED8] sm:text-2xl"
-            style={{ ['--btn-depth' as string]: '#60A5FA' }}
-          >
-            <span aria-hidden="true">🔊</span>
-          </button>
-          <button
-            type="button"
             onClick={handleHintClick}
             aria-label="Hint"
             title="Hint"
