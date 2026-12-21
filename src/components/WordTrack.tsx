@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
+import { PHONEMES } from '../data/phonemes';
 import {
   TILES,
   formatGrapheme,
@@ -11,6 +12,11 @@ import {
   matchBuiltWord,
   type WordTileInstance,
 } from '../engine/wordMatcher';
+import {
+  computeSoundGroups,
+  findGroupForTileIndex,
+  type SoundGroup,
+} from '../engine/phonemeGroups';
 import {
   createSlideState,
   finishSlide,
@@ -35,9 +41,15 @@ interface WordTrackProps {
   showPictureHints: boolean;
   autoBlendOnSlide: boolean;
   dropInsertIndex: number | null;
+  groupVariantOverrides: Record<string, number>;
   onRemoveTile: (instanceId: string) => void;
   onClearTiles: () => void;
   onCycleVariant: (instanceId: string) => void;
+  onCycleGroupVariant: (
+    groupKey: string,
+    matchedTileId: string,
+    currentVariantIndex: number,
+  ) => void;
   onWordRead: (tiles: WordTileInstance[]) => void;
 }
 
@@ -93,16 +105,21 @@ export default function WordTrack({
   showPictureHints,
   autoBlendOnSlide,
   dropInsertIndex,
+  groupVariantOverrides,
   onRemoveTile,
   onClearTiles,
   onCycleVariant,
+  onCycleGroupVariant,
   onWordRead,
 }: WordTrackProps) {
   const [isSliding, setIsSliding] = useState(false);
   const [slideProgress, setSlideProgress] = useState(0);
-  const [activeTileIndex, setActiveTileIndex] = useState<number | null>(null);
-  const [feedback, setFeedback] = useState<{ instanceId: string; key: number } | null>(null);
-  const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
+  const [activeTileIndices, setActiveTileIndices] = useState<number[]>([]);
+  const [feedback, setFeedback] = useState<{
+    instanceIds: string[];
+    key: number;
+  } | null>(null);
+  const [highlightedIndices, setHighlightedIndices] = useState<number[]>([]);
   const [wholeWordGlow, setWholeWordGlow] = useState(false);
   const [goldenKey, setGoldenKey] = useState(0);
   const [badge, setBadge] = useState<{ emoji: string; ariaLabel: string; key: number } | null>(
@@ -110,6 +127,22 @@ export default function WordTrack({
   );
   const [pullDown, setPullDown] = useState<{ index: number; deltaY: number } | null>(null);
   const [isReading, setIsReading] = useState(false);
+
+  const soundGroups = useMemo(
+    () => computeSoundGroups(wordTiles, groupVariantOverrides),
+    [wordTiles, groupVariantOverrides],
+  );
+  const groupByTileIndex = useMemo(() => {
+    const map: Array<SoundGroup | null> = wordTiles.map(() => null);
+    for (const group of soundGroups) {
+      for (const tileIndex of group.tileIndices) {
+        if (tileIndex >= 0 && tileIndex < map.length) {
+          map[tileIndex] = group;
+        }
+      }
+    }
+    return map;
+  }, [wordTiles, soundGroups]);
 
   const slideStateRef = useRef<SlideState>(createSlideState());
   const activePointerIdRef = useRef<number | null>(null);
@@ -121,8 +154,13 @@ export default function WordTrack({
   const feedbackCounterRef = useRef(0);
   const badgeCounterRef = useRef(0);
   const wordTilesRef = useRef(wordTiles);
+  const soundGroupsRef = useRef(soundGroups);
+  const groupVariantOverridesRef = useRef(groupVariantOverrides);
+  const lastTriggeredGroupIndexRef = useRef<number | null>(null);
 
   wordTilesRef.current = wordTiles;
+  soundGroupsRef.current = soundGroups;
+  groupVariantOverridesRef.current = groupVariantOverrides;
 
   const clearPendingBlendTimeout = () => {
     if (blendTimeoutRef.current !== null) {
@@ -134,6 +172,7 @@ export default function WordTrack({
   useEffect(() => {
     clearPendingBlendTimeout();
     setBadge(null);
+    lastTriggeredGroupIndexRef.current = null;
   }, [wordTiles]);
 
   useEffect(() => clearPendingBlendTimeout, []);
@@ -169,18 +208,31 @@ export default function WordTrack({
     setGoldenKey((prev) => prev + 1);
   };
 
-  const triggerTileFeedback = (index: number, highlight = true) => {
-    const tile = wordTilesRef.current[index];
-    if (!tile) return;
+  const triggerGroupFeedback = (group: SoundGroup, highlight = true) => {
+    const tiles = wordTilesRef.current;
+    const instanceIds = group.tileIndices
+      .map((idx) => tiles[idx]?.instanceId)
+      .filter((id): id is string => Boolean(id));
+    if (instanceIds.length === 0) return;
     feedbackCounterRef.current += 1;
-    setFeedback({ instanceId: tile.instanceId, key: feedbackCounterRef.current });
-    if (highlight) setActiveTileIndex(index);
-    try {
-      const phoneme = getTilePhoneme(tile.tileId, tile.variantIndex);
-      void playPhoneme(phoneme.id);
-    } catch {
-      // Ignore malformed tile during rapid input.
+    setFeedback({ instanceIds, key: feedbackCounterRef.current });
+    if (highlight) setActiveTileIndices(group.tileIndices);
+    void playPhoneme(group.phonemeId).catch(() => {});
+  };
+
+  const triggerGroupForTileIndex = (
+    tileIndex: number,
+    highlight = true,
+    force = false,
+  ) => {
+    const group = findGroupForTileIndex(soundGroupsRef.current, tileIndex);
+    if (!group) return;
+    if (!force && lastTriggeredGroupIndexRef.current === group.groupIndex) {
+      if (highlight) setActiveTileIndices(group.tileIndices);
+      return;
     }
+    lastTriggeredGroupIndexRef.current = group.groupIndex;
+    triggerGroupFeedback(group, highlight);
   };
 
   const completeBlendFromSlide = async () => {
@@ -193,7 +245,9 @@ export default function WordTrack({
     setBadge(null);
     triggerGoldenSweep();
 
-    const { entry, matchesCanonicalPronunciation } = matchBuiltWord(tiles);
+    const overrides = groupVariantOverridesRef.current;
+    const groups = computeSoundGroups(tiles, overrides);
+    const { entry, matchesCanonicalPronunciation } = matchBuiltWord(tiles, overrides);
     const badgeEmoji = entry && matchesCanonicalPronunciation ? entry.emoji : '✨';
     const badgeAriaLabel =
       entry && matchesCanonicalPronunciation ? entry.word : getSpelledWord(tiles);
@@ -202,15 +256,7 @@ export default function WordTrack({
       if (entry && matchesCanonicalPronunciation) {
         await playWord(entry.word, entry.audioPath);
       } else {
-        const phonemeIds: string[] = [];
-        for (const tile of tiles) {
-          try {
-            phonemeIds.push(getTilePhoneme(tile.tileId, tile.variantIndex).id);
-          } catch {
-            // Skip invalid tile.
-          }
-        }
-        await playStitchedBlend(phonemeIds);
+        await playStitchedBlend(groups.map((group) => group.phonemeId));
       }
     } finally {
       readingRef.current = false;
@@ -258,13 +304,24 @@ export default function WordTrack({
     slideStateRef.current = startSlide(startTileIndex, e.clientX, e.clientY);
     activePointerIdRef.current = e.pointerId;
     pendingStartTriggerRef.current = startTileIndex !== null;
+    lastTriggeredGroupIndexRef.current = null;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // Pointer capture may not be available; pointer events still bubble normally.
     }
     setIsSliding(true);
-    setActiveTileIndex(startTileIndex);
+    const startGroup =
+      startTileIndex !== null
+        ? findGroupForTileIndex(soundGroupsRef.current, startTileIndex)
+        : null;
+    setActiveTileIndices(
+      startGroup
+        ? startGroup.tileIndices
+        : startTileIndex !== null
+          ? [startTileIndex]
+          : [],
+    );
     updateRailProgressFromX(e.clientX);
   };
 
@@ -311,21 +368,29 @@ export default function WordTrack({
       !verticalPullIntent
     ) {
       if (nextState.startTileIndex !== null) {
-        triggerTileFeedback(nextState.startTileIndex);
+        triggerGroupForTileIndex(nextState.startTileIndex);
       }
       pendingStartTriggerRef.current = false;
     }
 
     if (triggerTileIndex !== null) {
       if (pendingStartTriggerRef.current && nextState.startTileIndex !== null) {
-        triggerTileFeedback(nextState.startTileIndex);
+        triggerGroupForTileIndex(nextState.startTileIndex);
         pendingStartTriggerRef.current = false;
       }
-      triggerTileFeedback(triggerTileIndex);
+      triggerGroupForTileIndex(triggerTileIndex);
     }
 
     if (nextState.currentTileIndex !== null) {
-      setActiveTileIndex(nextState.currentTileIndex);
+      const group = findGroupForTileIndex(
+        soundGroupsRef.current,
+        nextState.currentTileIndex,
+      );
+      setActiveTileIndices(
+        group ? group.tileIndices : [nextState.currentTileIndex],
+      );
+    } else {
+      setActiveTileIndices([]);
     }
   };
 
@@ -346,9 +411,10 @@ export default function WordTrack({
     );
     slideStateRef.current = createSlideState();
     pendingStartTriggerRef.current = false;
+    lastTriggeredGroupIndexRef.current = null;
     setIsSliding(false);
     setSlideProgress(0);
-    setActiveTileIndex(null);
+    setActiveTileIndices([]);
     setPullDown(null);
 
     if (shouldRemoveTileIndex !== null) {
@@ -359,7 +425,7 @@ export default function WordTrack({
 
     if (wasTap) {
       if (state.startTileIndex !== null) {
-        triggerTileFeedback(state.startTileIndex, false);
+        triggerGroupForTileIndex(state.startTileIndex, false, true);
       }
       return;
     }
@@ -381,9 +447,10 @@ export default function WordTrack({
     activePointerIdRef.current = null;
     slideStateRef.current = createSlideState();
     pendingStartTriggerRef.current = false;
+    lastTriggeredGroupIndexRef.current = null;
     setIsSliding(false);
     setSlideProgress(0);
-    setActiveTileIndex(null);
+    setActiveTileIndices([]);
     setPullDown(null);
   };
 
@@ -395,23 +462,25 @@ export default function WordTrack({
     readingRef.current = true;
     setIsReading(true);
     setBadge(null);
+    const overrides = groupVariantOverridesRef.current;
     try {
       await playSlowThenBlend(
         tiles,
-        (idx) => setHighlightedIndex(idx),
+        (indices) => setHighlightedIndices(indices),
         () => setWholeWordGlow(true),
+        overrides,
       );
     } finally {
       readingRef.current = false;
       setIsReading(false);
-      setHighlightedIndex(null);
+      setHighlightedIndices([]);
       setWholeWordGlow(false);
     }
 
     if (wordTilesRef.current !== tiles) return;
 
     triggerGoldenSweep();
-    const { entry, matchesCanonicalPronunciation } = matchBuiltWord(tiles);
+    const { entry, matchesCanonicalPronunciation } = matchBuiltWord(tiles, overrides);
     const badgeEmoji = entry && matchesCanonicalPronunciation ? entry.emoji : '✨';
     const badgeAriaLabel =
       entry && matchesCanonicalPronunciation ? entry.word : getSpelledWord(tiles);
@@ -505,15 +574,35 @@ export default function WordTrack({
             {wordTiles.map((tile, index) => {
               const tileDef = TILES[tile.tileId];
               if (!tileDef) return null;
-              const phoneme = getTilePhoneme(tile.tileId, tile.variantIndex);
+              const group = groupByTileIndex[index] ?? null;
+              const phoneme = group
+                ? PHONEMES[group.phonemeId]
+                : getTilePhoneme(tile.tileId, tile.variantIndex);
               const baseStyle = CATEGORY_STYLE[tileDef.category];
               const isSilent = Boolean(phoneme.isSilent);
               const style = isSilent ? SILENT_STYLE : baseStyle;
               const grapheme = formatGrapheme(tileDef.grapheme, isUppercase);
               const isMulti = tileDef.phonemeIds.length > 1;
-              const isFeedback = feedback?.instanceId === tile.instanceId;
-              const isActive = activeTileIndex === index;
-              const isHighlighted = highlightedIndex === index;
+              const isPairGroup = Boolean(group && group.tileIndices.length === 2);
+              const isPairFirst = Boolean(
+                isPairGroup && group && group.tileIndices[0] === index,
+              );
+              const matchedDef =
+                group?.matchedTileId !== undefined
+                  ? TILES[group.matchedTileId]
+                  : undefined;
+              const showTileVariantPill = isMulti && !isPairGroup;
+              const pairHasVariantPill = Boolean(
+                isPairGroup && matchedDef && matchedDef.phonemeIds.length > 1,
+              );
+              const activeVariantIndex = group
+                ? group.variantIndex
+                : tile.variantIndex;
+              const isFeedback = Boolean(
+                feedback?.instanceIds.includes(tile.instanceId),
+              );
+              const isActive = activeTileIndices.includes(index);
+              const isHighlighted = highlightedIndices.includes(index);
               const isPulling = pullDown?.index === index;
               const pullDelta = isPulling ? Math.min(pullDown.deltaY, 64) : 0;
               const showCornerHint = showPictureHints || isSilent;
@@ -536,11 +625,15 @@ export default function WordTrack({
                       transform: isPulling ? `translateY(${pullDelta}px)` : undefined,
                       opacity: isPulling ? Math.max(0.35, 1 - pullDelta / 90) : 1,
                       transition: isSliding || isPulling ? 'none' : 'transform 150ms ease, opacity 150ms ease',
-                      zIndex: isHighlighted || isActive ? 12 : undefined,
+                      zIndex: isPairFirst
+                        ? 23
+                        : isHighlighted || isActive
+                          ? 12
+                          : undefined,
                     }}
                   >
                     <div
-                      key={isFeedback ? `pop-${feedback.key}` : 'tile-face'}
+                      key={isFeedback ? `pop-${feedback?.key ?? ''}` : 'tile-face'}
                       className={`relative flex aspect-[1/1.06] w-full select-none items-center justify-center rounded-[22px] border-[3px] font-black leading-none ${
                         isFeedback ? 'animate-tile-pop' : ''
                       } ${isHighlighted ? 'ring-4 ring-[#FBBF24] ring-offset-2' : ''} ${
@@ -556,7 +649,8 @@ export default function WordTrack({
                           : `0 5px 0 ${style.depth}, 0 8px 16px ${style.shadow}`,
                         ['--tile-depth' as string]: style.depth,
                         opacity: isSilent ? 0.82 : undefined,
-                        paddingBottom: isMulti ? '12%' : undefined,
+                        paddingBottom:
+                          isMulti || pairHasVariantPill ? '12%' : undefined,
                       }}
                     >
                       {showCornerHint && (
@@ -589,7 +683,7 @@ export default function WordTrack({
                         </span>
                       )}
 
-                      {isMulti && (
+                      {showTileVariantPill && (
                         <button
                           type="button"
                           data-tile-control="true"
@@ -613,7 +707,7 @@ export default function WordTrack({
                               key={variantIdx}
                               aria-hidden="true"
                               className={`${pillDotClass} shrink-0 rounded-full ${
-                                variantIdx === tile.variantIndex
+                                variantIdx === activeVariantIndex
                                   ? 'bg-current'
                                   : 'border border-current bg-transparent opacity-50'
                               }`}
@@ -646,7 +740,7 @@ export default function WordTrack({
 
                       {isFeedback && (
                         <span
-                          key={`ring-${feedback.key}`}
+                          key={`ring-${feedback?.key ?? ''}`}
                           aria-hidden="true"
                           className="animate-sound-wave pointer-events-none absolute inset-0 rounded-[20px] border-4 border-[#FBBF24]"
                         />
@@ -665,6 +759,68 @@ export default function WordTrack({
                         </span>
                       )}
                     </div>
+
+                    {isPairFirst && group && (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute z-[24] rounded-full border-2 border-white bg-gradient-to-r from-[#FDE68A] via-[#FBBF24] to-[#F59E0B] shadow-[0_2px_8px_rgba(217,119,6,0.45)]"
+                          style={{
+                            left: `calc(100% + ${gapPx / 2}px)`,
+                            top: '50%',
+                            width: Math.max(18, gapPx + 16),
+                            height: 8,
+                            transform: 'translate(-50%, -50%)',
+                          }}
+                        />
+                        {pairHasVariantPill && matchedDef && (
+                          <button
+                            type="button"
+                            data-tile-control="true"
+                            aria-label={`${formatGrapheme(
+                              matchedDef.grapheme,
+                              isUppercase,
+                            )}: ${phoneme.label}. Tap to change sound.`}
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onCycleGroupVariant(
+                                group.groupKey,
+                                matchedDef.id,
+                                group.variantIndex,
+                              );
+                            }}
+                            className={`absolute z-[26] flex -translate-x-1/2 items-center gap-0.5 rounded-full border-2 border-[#FDE68A] bg-white/95 px-1.5 py-[2px] font-black leading-none shadow-[0_2px_6px_rgba(217,119,6,0.25)] active:scale-95 ${pillTextClass}`}
+                            style={{
+                              left: `calc(100% + ${gapPx / 2}px)`,
+                              bottom: '2px',
+                              color: '#B45309',
+                              maxWidth: 'calc(200% - 4px)',
+                              touchAction: 'manipulation',
+                            }}
+                          >
+                            {matchedDef.phonemeIds.map((_, variantIdx) => (
+                              <span
+                                key={variantIdx}
+                                aria-hidden="true"
+                                className={`${pillDotClass} shrink-0 rounded-full ${
+                                  variantIdx === group.variantIndex
+                                    ? 'bg-current'
+                                    : 'border border-current bg-transparent opacity-50'
+                                }`}
+                              />
+                            ))}
+                            {tileCount <= 8 && (
+                              <span aria-hidden="true" className="leading-none">
+                                {phoneme.emoji}
+                              </span>
+                            )}
+                          </button>
+                        )}
+                      </>
+                    )}
                   </div>
                 </Fragment>
               );

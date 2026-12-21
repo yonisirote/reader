@@ -1,5 +1,6 @@
 import { TILES, getTilePhoneme } from '../data/tiles';
 import { WORDS_BY_TEXT, type WordEntry } from '../data/words';
+import { computeSoundGroups } from './phonemeGroups';
 
 export interface WordTileInstance {
   instanceId: string;
@@ -33,7 +34,10 @@ function sequencesEqual(a: string[], b: string[]): boolean {
   return true;
 }
 
-export function matchBuiltWord(tiles: WordTileInstance[]): {
+export function matchBuiltWord(
+  tiles: WordTileInstance[],
+  groupVariantOverrides?: Record<string, number>,
+): {
   entry: WordEntry | null;
   matchesCanonicalPronunciation: boolean;
 } {
@@ -43,7 +47,10 @@ export function matchBuiltWord(tiles: WordTileInstance[]): {
     return { entry: null, matchesCanonicalPronunciation: false };
   }
 
-  const activePhonemes = getPhonemeSequence(tiles).filter((id) => id !== 'silent_e');
+  const groups = computeSoundGroups(tiles, groupVariantOverrides);
+  const activePhonemes = groups
+    .filter((g) => g.phonemeId !== 'silent_e')
+    .map((g) => g.phonemeId);
   const matchesCanonical = sequencesEqual(activePhonemes, entry.canonicalPhonemes);
   const matchesAlt = (entry.altPhonemes ?? []).some((alt) =>
     sequencesEqual(activePhonemes, alt),
@@ -54,10 +61,15 @@ export function matchBuiltWord(tiles: WordTileInstance[]): {
 
   // Children may spell a word with individual letter tiles (e.g. S-H-I-P instead
   // of SH-I-P). If every tile is still on its default variant, accept the
-  // pronunciation as canonical; an explicit non-default variant is a mismatch.
+  // pronunciation as canonical; an explicit non-default variant or a group
+  // variant override is a mismatch.
   const allDefaultVariants =
     tiles.length > 0 && tiles.every((t) => t.variantIndex === 0);
-  if (allDefaultVariants) {
+  const hasGroupOverride = groups.some((g) => {
+    const value = groupVariantOverrides?.[g.groupKey];
+    return typeof value === 'number';
+  });
+  if (allDefaultVariants && !hasGroupOverride) {
     return { entry, matchesCanonicalPronunciation: true };
   }
 

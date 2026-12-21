@@ -18,6 +18,7 @@ import {
   matchesChallengeTarget,
   type WordTileInstance,
 } from './engine/wordMatcher';
+import { computeSoundGroups } from './engine/phonemeGroups';
 import {
   unlock,
   playPhoneme,
@@ -109,6 +110,9 @@ export default function App() {
   const [mode, setMode] = useState<'free' | 'challenge'>('free');
   const [activeTab, setActiveTab] = useState<BankTab>('alphabet');
   const [wordTiles, setWordTiles] = useState<WordTileInstance[]>([]);
+  const [groupVariantOverrides, setGroupVariantOverrides] = useState<
+    Record<string, number>
+  >({});
   const [lastTappedTile, setLastTappedTile] = useState<{
     tileId: string;
     variantIndex: number;
@@ -162,6 +166,27 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wordTiles, challengeSolved, targetWord]);
+
+  useEffect(() => {
+    setGroupVariantOverrides((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.length === 0) return prev;
+      if (wordTiles.length === 0) return {};
+      const validKeys = new Set(
+        computeSoundGroups(wordTiles).map((group) => group.groupKey),
+      );
+      const next: Record<string, number> = {};
+      let changed = false;
+      for (const key of keys) {
+        if (validKeys.has(key)) {
+          next[key] = prev[key];
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [wordTiles]);
 
   const createInstanceId = (): string => {
     instanceCounterRef.current += 1;
@@ -288,6 +313,7 @@ export default function App() {
 
   const handleClearTiles = () => {
     setWordTiles([]);
+    setGroupVariantOverrides({});
     playWhooshSfx();
   };
 
@@ -302,6 +328,21 @@ export default function App() {
     );
     setLastTappedTile({ tileId: tile.tileId, variantIndex: nextVariant });
     playTileSound(tile.tileId, nextVariant);
+  };
+
+  const handleCycleGroupVariant = (
+    groupKey: string,
+    matchedTileId: string,
+    currentVariantIndex: number,
+  ) => {
+    const tileDef = TILES[matchedTileId];
+    if (!tileDef) return;
+    const count = tileDef.phonemeIds.length;
+    if (count <= 0) return;
+    const normalized = ((currentVariantIndex % count) + count) % count;
+    const nextVariant = (normalized + 1) % count;
+    setGroupVariantOverrides((prev) => ({ ...prev, [groupKey]: nextVariant }));
+    playTileSound(matchedTileId, nextVariant);
   };
 
   const handleWordRead = (readTiles: WordTileInstance[]) => {
@@ -326,6 +367,7 @@ export default function App() {
     setChallengeWordIndex(0);
     setChallengeSolved(false);
     setWordTiles([]);
+    setGroupVariantOverrides({});
     setLastTappedTile(null);
     setPulseTab(null);
   };
@@ -334,6 +376,7 @@ export default function App() {
     if (levelWords.length === 0) return;
     setChallengeSolved(false);
     setWordTiles([]);
+    setGroupVariantOverrides({});
     setLastTappedTile(null);
     setPulseTab(null);
     setChallengeWordIndex((prev) => (prev + 1) % levelWords.length);
@@ -393,9 +436,11 @@ export default function App() {
                 showPictureHints={settings.showPictureHints}
                 autoBlendOnSlide={settings.autoBlendOnSlide}
                 dropInsertIndex={dropInsertIndex}
+                groupVariantOverrides={groupVariantOverrides}
                 onRemoveTile={handleRemoveTile}
                 onClearTiles={handleClearTiles}
                 onCycleVariant={handleCycleVariant}
+                onCycleGroupVariant={handleCycleGroupVariant}
                 onWordRead={handleWordRead}
               />
             </div>

@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { PHONEMES } from '../data/phonemes';
-import { getTilePhoneme } from '../data/tiles';
+import { computeSoundGroups } from '../engine/phonemeGroups';
 import { matchBuiltWord, type WordTileInstance } from '../engine/wordMatcher';
 import { getCustomVoice, trimAudioBufferSilence } from './voiceStore';
 
@@ -397,40 +397,30 @@ export async function playStitchedBlend(phonemeIds: string[]): Promise<void> {
 
 export async function playSlowThenBlend(
   tiles: WordTileInstance[],
-  onHighlightIndex: (idx: number | null) => void,
+  onHighlightIndices: (indices: number[]) => void,
   onWholeWord?: () => void,
+  groupVariantOverrides?: Record<string, number>,
 ): Promise<void> {
   try {
-    for (let i = 0; i < tiles.length; i++) {
-      const tile = tiles[i];
-      onHighlightIndex(i);
-      let phonemeId = 'silent_e';
-      try {
-        phonemeId = getTilePhoneme(tile.tileId, tile.variantIndex).id;
-      } catch {
-        // Ignore invalid tile and keep stepping.
-      }
-      void playPhoneme(phonemeId).catch(() => {});
-      await waitMs(360);
+    const groups = computeSoundGroups(tiles, groupVariantOverrides);
+    for (const group of groups) {
+      onHighlightIndices(group.tileIndices);
+      void playPhoneme(group.phonemeId).catch(() => {});
+      await waitMs(group.phonemeId === 'silent_e' ? 180 : 360);
     }
 
     onWholeWord?.();
-    const { entry, matchesCanonicalPronunciation } = matchBuiltWord(tiles);
+    const { entry, matchesCanonicalPronunciation } = matchBuiltWord(
+      tiles,
+      groupVariantOverrides,
+    );
     if (entry && matchesCanonicalPronunciation) {
       await playWord(entry.word, entry.audioPath);
     } else {
-      const phonemeIds: string[] = [];
-      for (const tile of tiles) {
-        try {
-          phonemeIds.push(getTilePhoneme(tile.tileId, tile.variantIndex).id);
-        } catch {
-          // Skip invalid tile.
-        }
-      }
-      await playStitchedBlend(phonemeIds);
+      await playStitchedBlend(groups.map((group) => group.phonemeId));
     }
   } finally {
-    onHighlightIndex(null);
+    onHighlightIndices([]);
   }
 }
 
