@@ -487,20 +487,11 @@ export default function WordTrack({
         {tileCount === 0 ? (
           <div
             aria-hidden="true"
-            className="pointer-events-none flex items-center justify-center gap-2.5 sm:gap-3.5"
+            className="pointer-events-none flex h-20 w-full max-w-[360px] items-center justify-center rounded-[24px] border-[3px] border-dashed border-[#D9BE9E] bg-white/60 shadow-[inset_0_2px_8px_rgba(180,120,60,0.09)] sm:h-24"
           >
-            {[0, 1, 2].map((slot) => (
-              <div
-                key={slot}
-                className="flex h-16 w-14 items-center justify-center rounded-[18px] border-[3px] border-dashed border-[#D9BE9E] bg-white/60 shadow-[inset_0_2px_6px_rgba(180,120,60,0.10)] sm:h-20 sm:w-16"
-              >
-                {slot === 1 && (
-                  <span className="animate-hint-bounce text-2xl font-black leading-none text-[#C9A47E] sm:text-3xl">
-                    +
-                  </span>
-                )}
-              </div>
-            ))}
+            <span className="animate-hint-bounce flex h-11 w-11 items-center justify-center rounded-full bg-[#FFF4E5] text-3xl font-black leading-none text-[#C9A47E] shadow-sm sm:h-12 sm:w-12">
+              +
+            </span>
           </div>
         ) : (
           <div
