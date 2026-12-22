@@ -28,11 +28,16 @@ import {
   type TileRect,
 } from '../engine/slideBlend';
 import {
+  createSlideSession,
   playPhoneme,
   playSlowThenBlend,
   playStitchedBlend,
   playWord,
+  preloadWordAudio,
+  stopActiveSlideSession,
+  type SlideAudioSession,
 } from '../audio/audioEngine';
+import { mapRailXToTileX } from '../audio/wordScrubber';
 
 interface WordTrackProps {
   wordTiles: WordTileInstance[];
@@ -145,12 +150,13 @@ export default function WordTrack({
   }, [wordTiles, soundGroups]);
 
   const slideStateRef = useRef<SlideState>(createSlideState());
+  const slideSessionRef = useRef<SlideAudioSession | null>(null);
+  const isRailSlideRef = useRef(false);
   const activePointerIdRef = useRef<number | null>(null);
   const tileElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const railRef = useRef<HTMLDivElement | null>(null);
   const readingRef = useRef(false);
   const blendTimeoutRef = useRef<number | null>(null);
-  const pendingStartTriggerRef = useRef(false);
   const feedbackCounterRef = useRef(0);
   const badgeCounterRef = useRef(0);
   const wordTilesRef = useRef(wordTiles);
@@ -162,6 +168,15 @@ export default function WordTrack({
   soundGroupsRef.current = soundGroups;
   groupVariantOverridesRef.current = groupVariantOverrides;
 
+  const stopSlideAudio = (fadeOutMs = 45) => {
+    if (slideSessionRef.current) {
+      slideSessionRef.current.stop(fadeOutMs);
+      slideSessionRef.current = null;
+    } else {
+      stopActiveSlideSession(fadeOutMs);
+    }
+  };
+
   const clearPendingBlendTimeout = () => {
     if (blendTimeoutRef.current !== null) {
       window.clearTimeout(blendTimeoutRef.current);
@@ -171,11 +186,31 @@ export default function WordTrack({
 
   useEffect(() => {
     clearPendingBlendTimeout();
+    stopSlideAudio(25);
     setBadge(null);
     lastTriggeredGroupIndexRef.current = null;
   }, [wordTiles]);
 
-  useEffect(() => clearPendingBlendTimeout, []);
+  // Preload canonical dictionary word audio as soon as tiles spell a known word
+  // so sliding across it starts pitch-preserving real-word scrubbing with 0ms lag.
+  useEffect(() => {
+    if (wordTiles.length === 0) return;
+    const { entry, matchesCanonicalPronunciation } = matchBuiltWord(
+      wordTiles,
+      groupVariantOverrides,
+    );
+    if (entry && matchesCanonicalPronunciation) {
+      preloadWordAudio(entry.word, entry.audioPath);
+    }
+  }, [wordTiles, groupVariantOverrides]);
+
+  useEffect(
+    () => () => {
+      clearPendingBlendTimeout();
+      stopSlideAudio(20);
+    },
+    [],
+  );
 
   const setTileEl = (instanceId: string, el: HTMLDivElement | null) => {
     if (el) {
@@ -195,6 +230,17 @@ export default function WordTrack({
     });
   };
 
+  const resolveEffectiveX = (
+    clientX: number,
+    fromRail: boolean,
+    rects: TileRect[],
+  ): number => {
+    if (!fromRail) return clientX;
+    const rail = railRef.current;
+    if (!rail) return clientX;
+    return mapRailXToTileX(clientX, rail.getBoundingClientRect(), rects);
+  };
+
   const updateRailProgressFromX = (clientX: number) => {
     const rail = railRef.current;
     if (!rail) return;
@@ -208,7 +254,7 @@ export default function WordTrack({
     setGoldenKey((prev) => prev + 1);
   };
 
-  const triggerGroupFeedback = (group: SoundGroup, highlight = true) => {
+  const triggerGroupVisualFeedback = (group: SoundGroup, highlight = true) => {
     const tiles = wordTilesRef.current;
     const instanceIds = group.tileIndices
       .map((idx) => tiles[idx]?.instanceId)
@@ -217,6 +263,10 @@ export default function WordTrack({
     feedbackCounterRef.current += 1;
     setFeedback({ instanceIds, key: feedbackCounterRef.current });
     if (highlight) setActiveTileIndices(group.tileIndices);
+  };
+
+  const triggerGroupFeedback = (group: SoundGroup, highlight = true) => {
+    triggerGroupVisualFeedback(group, highlight);
     void playPhoneme(group.phonemeId).catch(() => {});
   };
 
@@ -233,6 +283,30 @@ export default function WordTrack({
     }
     lastTriggeredGroupIndexRef.current = group.groupIndex;
     triggerGroupFeedback(group, highlight);
+  };
+
+  const driveContinuousSlide = (effectiveX: number, rects: TileRect[]) => {
+    const tiles = wordTilesRef.current;
+    const groups = soundGroupsRef.current;
+    if (tiles.length === 0 || groups.length === 0) return;
+
+    if (!slideSessionRef.current) {
+      slideSessionRef.current = createSlideSession(
+        tiles,
+        groupVariantOverridesRef.current,
+      );
+    }
+
+    const hit = slideSessionRef.current.update(effectiveX, groups, rects);
+    if (!hit) return;
+
+    const group = groups[hit.groupIndex];
+    if (!group) return;
+    setActiveTileIndices(group.tileIndices);
+    if (hit.isNewGroup) {
+      lastTriggeredGroupIndexRef.current = group.groupIndex;
+      triggerGroupVisualFeedback(group, true);
+    }
   };
 
   const completeBlendFromSlide = async () => {
@@ -276,12 +350,14 @@ export default function WordTrack({
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (activePointerIdRef.current !== null || readingRef.current) return;
     clearPendingBlendTimeout();
+    stopSlideAudio(20);
     const tiles = wordTilesRef.current;
     if (tiles.length === 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-tile-control="true"]')) return;
 
     const rects = measureTileRects();
+    const effectiveX = resolveEffectiveX(e.clientX, fromRail, rects);
     let startTileIndex: number | null = null;
 
     if (!fromRail) {
@@ -294,16 +370,19 @@ export default function WordTrack({
       }
     } else {
       for (let i = 0; i < rects.length; i++) {
-        if (e.clientX >= rects[i].left && e.clientX <= rects[i].right) {
+        if (effectiveX >= rects[i].left && effectiveX <= rects[i].right) {
           startTileIndex = i;
           break;
         }
       }
+      if (startTileIndex === null && rects.length > 0) {
+        startTileIndex = effectiveX <= rects[0].left ? 0 : rects.length - 1;
+      }
     }
 
-    slideStateRef.current = startSlide(startTileIndex, e.clientX, e.clientY);
+    isRailSlideRef.current = fromRail;
+    slideStateRef.current = startSlide(startTileIndex, effectiveX, e.clientY);
     activePointerIdRef.current = e.pointerId;
-    pendingStartTriggerRef.current = startTileIndex !== null;
     lastTriggeredGroupIndexRef.current = null;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -323,6 +402,12 @@ export default function WordTrack({
           : [],
     );
     updateRailProgressFromX(e.clientX);
+
+    // On the dedicated Blending Rail there is no tap-or-pull-down ambiguity, so
+    // start continuous scrubbing immediately when the child touches the rail.
+    if (fromRail) {
+      driveContinuousSlide(effectiveX, rects);
+    }
   };
 
   const handleSurfacePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -333,12 +418,15 @@ export default function WordTrack({
     if (tiles.length === 0) return;
 
     const rects = measureTileRects();
+    const fromRail = isRailSlideRef.current;
+    const effectiveX = resolveEffectiveX(e.clientX, fromRail, rects);
+
     const { nextState, triggerTileIndex, isPullingDown } = updateSlide(state, {
-      x: e.clientX,
+      x: effectiveX,
       y: e.clientY,
       tileRects: rects,
       hysteresisPx: HYSTERESIS_PX,
-      removePullDownPx: DEFAULT_REMOVE_PULL_DOWN_PX,
+      removePullDownPx: fromRail ? Number.POSITIVE_INFINITY : DEFAULT_REMOVE_PULL_DOWN_PX,
       tapThresholdPx: DEFAULT_TAP_THRESHOLD_PX,
     });
     slideStateRef.current = nextState;
@@ -349,6 +437,7 @@ export default function WordTrack({
     }
 
     if (isPullingDown) {
+      stopSlideAudio(20);
       if (nextState.pullDownTileIndex !== null) {
         setPullDown({ index: nextState.pullDownTileIndex, deltaY: nextState.pullDownDeltaY });
       }
@@ -357,31 +446,26 @@ export default function WordTrack({
     setPullDown(null);
 
     const verticalPullIntent =
+      !fromRail &&
       nextState.startTileIndex !== null &&
       nextState.visitedOrder.length <= 1 &&
       e.clientY - nextState.startY > 24 &&
-      e.clientY - nextState.startY > Math.abs(e.clientX - nextState.startX) * 1.2;
+      e.clientY - nextState.startY > Math.abs(effectiveX - nextState.startX) * 1.2;
 
-    if (
-      nextState.hasMovedBeyondTap &&
-      pendingStartTriggerRef.current &&
-      !verticalPullIntent
-    ) {
-      if (nextState.startTileIndex !== null) {
-        triggerGroupForTileIndex(nextState.startTileIndex);
-      }
-      pendingStartTriggerRef.current = false;
+    if (verticalPullIntent) {
+      stopSlideAudio(20);
+      return;
     }
 
-    if (triggerTileIndex !== null) {
-      if (pendingStartTriggerRef.current && nextState.startTileIndex !== null) {
-        triggerGroupForTileIndex(nextState.startTileIndex);
-        pendingStartTriggerRef.current = false;
-      }
-      triggerGroupForTileIndex(triggerTileIndex);
-    }
+    const shouldScrub =
+      fromRail ||
+      slideSessionRef.current !== null ||
+      nextState.hasMovedBeyondTap ||
+      triggerTileIndex !== null;
 
-    if (nextState.currentTileIndex !== null) {
+    if (shouldScrub) {
+      driveContinuousSlide(effectiveX, rects);
+    } else if (nextState.currentTileIndex !== null) {
       const group = findGroupForTileIndex(
         soundGroupsRef.current,
         nextState.currentTileIndex,
@@ -404,14 +488,16 @@ export default function WordTrack({
     }
 
     const state = slideStateRef.current;
+    const fromRail = isRailSlideRef.current;
     const tiles = wordTilesRef.current;
     const { completedFullBlend, shouldRemoveTileIndex, wasTap } = finishSlide(
       state,
       tiles.length,
     );
     slideStateRef.current = createSlideState();
-    pendingStartTriggerRef.current = false;
+    isRailSlideRef.current = false;
     lastTriggeredGroupIndexRef.current = null;
+    stopSlideAudio(45);
     setIsSliding(false);
     setSlideProgress(0);
     setActiveTileIndices([]);
@@ -423,7 +509,7 @@ export default function WordTrack({
       return;
     }
 
-    if (wasTap) {
+    if (wasTap && !fromRail) {
       if (state.startTileIndex !== null) {
         triggerGroupForTileIndex(state.startTileIndex, false, true);
       }
@@ -446,8 +532,9 @@ export default function WordTrack({
     if (activePointerIdRef.current !== e.pointerId) return;
     activePointerIdRef.current = null;
     slideStateRef.current = createSlideState();
-    pendingStartTriggerRef.current = false;
+    isRailSlideRef.current = false;
     lastTriggeredGroupIndexRef.current = null;
+    stopSlideAudio(30);
     setIsSliding(false);
     setSlideProgress(0);
     setActiveTileIndices([]);

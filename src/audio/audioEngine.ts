@@ -1,13 +1,33 @@
 /// <reference types="vite/client" />
 import { PHONEMES } from '../data/phonemes';
-import { computeSoundGroups } from '../engine/phonemeGroups';
+import { WORD_ALIGNMENTS } from '../data/wordAlignments';
+import { computeSoundGroups, type SoundGroup } from '../engine/phonemeGroups';
+import type { TileRect } from '../engine/slideBlend';
 import { matchBuiltWord, type WordTileInstance } from '../engine/wordMatcher';
 import { getCustomVoice, trimAudioBufferSilence } from './voiceStore';
+import {
+  PhonemeSlideScrubber,
+  WordSlideScrubber,
+  buildGroupSpans,
+  locatePointerInSpans,
+  type WordSegment,
+} from './wordScrubber';
+
+export interface SlideAudioSession {
+  readonly mode: 'word' | 'phoneme';
+  update(
+    x: number,
+    groups: readonly SoundGroup[],
+    tileRects: readonly TileRect[],
+  ): { groupIndex: number; isNewGroup: boolean } | null;
+  stop(fadeOutMs?: number): void;
+}
 
 let ctx: AudioContext | null = null;
 let activePhonemeGain: GainNode | null = null;
 let activePhonemeSource: AudioBufferSourceNode | null = null;
 let activeWordSource: AudioBufferSourceNode | null = null;
+let activeSlideSession: SlideAudioSession | null = null;
 
 const phonemeCache = new Map<string, AudioBuffer>();
 const wordCache = new Map<string, AudioBuffer>();
@@ -238,6 +258,133 @@ function speakWithSpeechSynthesis(text: string): Promise<void> {
   });
 }
 
+export function stopActiveSlideSession(fadeOutMs = 35): void {
+  if (!activeSlideSession) return;
+  const session = activeSlideSession;
+  activeSlideSession = null;
+  session.stop(fadeOutMs);
+}
+
+/**
+ * Quietly fetches and decodes a canonical dictionary word MP3 ahead of time so
+ * sliding across the word starts scrubbing with zero latency.
+ */
+export function preloadWordAudio(word: string, audioPath?: string): void {
+  const context = getAudioContext();
+  if (!context) return;
+  if (wordCache.has(word)) return;
+  const path = audioPath ?? `/audio/words/${word}.mp3`;
+  void loadWordBuffer(context, word, path).catch(() => {});
+}
+
+/**
+ * Creates a continuous slide-blending audio session for the currently built
+ * tiles. If the tiles spell a canonical dictionary word with pre-aligned
+ * phoneme timestamps and a decoded word buffer, it scrubs the real word audio
+ * at natural pitch via WSOLA; otherwise it uses continuous phoneme scrubbing.
+ */
+export function createSlideSession(
+  tiles: WordTileInstance[],
+  groupVariantOverrides?: Record<string, number>,
+): SlideAudioSession {
+  stopActiveSlideSession(25);
+  const context = getAudioContext();
+
+  const noopSession: SlideAudioSession = {
+    mode: 'phoneme',
+    update: () => null,
+    stop: () => {},
+  };
+  if (!context || tiles.length === 0) return noopSession;
+
+  fadeOutActivePhoneme(context, 30);
+
+  const { entry, matchesCanonicalPronunciation } = matchBuiltWord(
+    tiles,
+    groupVariantOverrides,
+  );
+  const segments: readonly WordSegment[] | null =
+    entry && matchesCanonicalPronunciation
+      ? (WORD_ALIGNMENTS[entry.word] ?? null)
+      : null;
+
+  let wordScrubber: WordSlideScrubber | null = null;
+  let phonemeScrubber: PhonemeSlideScrubber | null = null;
+  let stopped = false;
+  let lastGroupIndex: number | null = null;
+  let activeMode: 'word' | 'phoneme' = 'phoneme';
+
+  const cachedWordBuffer =
+    entry && segments ? (wordCache.get(entry.word) ?? null) : null;
+
+  if (cachedWordBuffer && segments) {
+    wordScrubber = new WordSlideScrubber(context, cachedWordBuffer, () =>
+      playBellChime(context),
+    );
+    activeMode = 'word';
+  } else {
+    // Kick off decoding in case a word buffer wasn't preloaded yet; if it
+    // resolves before the first update, we can seamlessly upgrade to word mode.
+    if (entry && segments) {
+      void loadWordBuffer(context, entry.word, entry.audioPath).then((buf) => {
+        if (stopped || !buf || phonemeScrubber !== null || wordScrubber !== null) return;
+        wordScrubber = new WordSlideScrubber(context, buf, () =>
+          playBellChime(context),
+        );
+        activeMode = 'word';
+      });
+    }
+  }
+
+  const session: SlideAudioSession = {
+    get mode() {
+      return activeMode;
+    },
+    update(x, groups, tileRects) {
+      if (stopped || groups.length === 0) return null;
+
+      const spans = buildGroupSpans(groups, tileRects, wordScrubber ? segments : null);
+      const location = locatePointerInSpans(x, spans);
+      if (!location) return null;
+
+      const isNewGroup = lastGroupIndex !== location.groupIndex;
+      lastGroupIndex = location.groupIndex;
+
+      if (wordScrubber && location.span.segment !== null) {
+        wordScrubber.update(location);
+      } else if (wordScrubber && location.span.isSilent) {
+        wordScrubber.update(location);
+      } else {
+        if (!phonemeScrubber) {
+          phonemeScrubber = new PhonemeSlideScrubber(
+            context,
+            (id) => loadPhonemeBuffer(context, id),
+            () => playBellChime(context),
+          );
+          activeMode = 'phoneme';
+        }
+        phonemeScrubber.update(location);
+      }
+
+      return { groupIndex: location.groupIndex, isNewGroup };
+    },
+    stop(fadeOutMs = 45) {
+      if (stopped) return;
+      stopped = true;
+      if (activeSlideSession === session) {
+        activeSlideSession = null;
+      }
+      wordScrubber?.stop(fadeOutMs);
+      phonemeScrubber?.stop(fadeOutMs);
+      wordScrubber = null;
+      phonemeScrubber = null;
+    },
+  };
+
+  activeSlideSession = session;
+  return session;
+}
+
 export async function playPhoneme(
   phonemeId: string,
   opts?: { crossfadeMs?: number; playbackRate?: number },
@@ -247,6 +394,7 @@ export async function playPhoneme(
 
   const context = getAudioContext();
   if (!context) return;
+  stopActiveSlideSession(25);
 
   if (phonemeId === 'silent_e') {
     fadeOutActivePhoneme(context, crossfadeMs);
@@ -293,6 +441,7 @@ export async function playWord(word: string, audioPath?: string): Promise<void> 
     await speakWithSpeechSynthesis(word);
     return;
   }
+  stopActiveSlideSession(30);
 
   try {
     const buffer = await loadWordBuffer(context, word, path);
@@ -341,6 +490,7 @@ export async function playStitchedBlend(phonemeIds: string[]): Promise<void> {
 
   const context = getAudioContext();
   if (!context) return;
+  stopActiveSlideSession(30);
 
   try {
     const buffers: AudioBuffer[] = [];
@@ -401,19 +551,97 @@ export async function playSlowThenBlend(
   onWholeWord?: () => void,
   groupVariantOverrides?: Record<string, number>,
 ): Promise<void> {
+  stopActiveSlideSession(25);
   try {
     const groups = computeSoundGroups(tiles, groupVariantOverrides);
-    for (const group of groups) {
-      onHighlightIndices(group.tileIndices);
-      void playPhoneme(group.phonemeId).catch(() => {});
-      await waitMs(group.phonemeId === 'silent_e' ? 180 : 360);
-    }
-
-    onWholeWord?.();
     const { entry, matchesCanonicalPronunciation } = matchBuiltWord(
       tiles,
       groupVariantOverrides,
     );
+    const segments =
+      entry && matchesCanonicalPronunciation
+        ? (WORD_ALIGNMENTS[entry.word] ?? null)
+        : null;
+    const context = getAudioContext();
+    const wordBuffer =
+      context && entry && segments
+        ? await loadWordBuffer(context, entry.word, entry.audioPath)
+        : null;
+
+    const spokenGroupsCount = groups.filter(
+      (g) => !PHONEMES[g.phonemeId]?.isSilent,
+    ).length;
+
+    if (context && wordBuffer && segments && segments.length === spokenGroupsCount) {
+      // Sound out the real word smoothly segment-by-segment using WSOLA so
+      // vowels & continuants stretch naturally and stops stay crisp without "uh".
+      const scrubber = new WordSlideScrubber(context, wordBuffer, () =>
+        playBellChime(context),
+      );
+      try {
+        // Build synthetic unit-width spans matching each group.
+        const syntheticRects: TileRect[] = tiles.map((_, idx) => ({
+          left: idx * 100,
+          right: idx * 100 + 100,
+          top: 0,
+          bottom: 100,
+        }));
+        const spans = buildGroupSpans(groups, syntheticRects, segments);
+        for (const span of spans) {
+          const group = groups[span.groupIndex];
+          onHighlightIndices(group.tileIndices);
+
+          if (span.isSilent) {
+            scrubber.update({
+              groupIndex: span.groupIndex,
+              span,
+              progressInGroup: 0.5,
+              audioTimeSec: null,
+            });
+            await waitMs(180);
+            continue;
+          }
+
+          if (!span.segment) continue;
+          const [segStart, segEnd] = span.segment;
+
+          if (!span.isContinuous) {
+            scrubber.update({
+              groupIndex: span.groupIndex,
+              span,
+              progressInGroup: 0.5,
+              audioTimeSec: (segStart + segEnd) * 0.5,
+            });
+            await waitMs(Math.max(190, Math.min(300, (segEnd - segStart) * 1000 + 110)));
+          } else {
+            // Smoothly sweep across the continuous sound (~360ms).
+            const steps = 10;
+            const totalMs = 360;
+            for (let s = 0; s <= steps; s++) {
+              const u = s / steps;
+              scrubber.update({
+                groupIndex: span.groupIndex,
+                span,
+                progressInGroup: u,
+                audioTimeSec: segStart + (segEnd - segStart) * u,
+              });
+              if (s < steps) await waitMs(totalMs / steps);
+            }
+          }
+        }
+      } finally {
+        scrubber.stop(40);
+      }
+      await waitMs(170);
+    } else {
+      for (const group of groups) {
+        onHighlightIndices(group.tileIndices);
+        void playPhoneme(group.phonemeId).catch(() => {});
+        await waitMs(group.phonemeId === 'silent_e' ? 180 : 360);
+      }
+    }
+
+    onWholeWord?.();
     if (entry && matchesCanonicalPronunciation) {
       await playWord(entry.word, entry.audioPath);
     } else {

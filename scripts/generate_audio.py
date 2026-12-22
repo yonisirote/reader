@@ -188,8 +188,21 @@ TRAILING_FRICATIVES: dict[str, tuple[str, float, float]] = {
     "ks": ("hˈɑks", 0.95, 0.65),
 }
 
-# Stops, affricates, glides & voiced continuants: stress ˈ AFTER consonant
-# before ʌ eliminates Kokoro's phantom leading "ə-" / "əl-" onset.
+# Voiced continuants sliced clean after the carrier vowel so there is no
+# trailing "uh" schwa (e.g. "mmmm" instead of "muh").
+SUSTAINED_VOICED_CONSONANTS: dict[str, tuple[str, float, float, float]] = {
+    "m": ("hˈɪmmm", 0.72, 0.58, 0.72),
+    "n": ("hˈɪnnn", 0.72, 0.56, 0.72),
+    "l": ("hˈɪlll", 0.72, 0.56, 0.72),
+    "r": ("hˈɪɹɹɹ", 0.72, 0.58, 0.72),
+    "v": ("hˈɑvvv", 0.72, 0.52, 0.70),
+    "z": ("hˈɑzzz", 0.72, 0.54, 0.68),
+    "th_voiced": ("hˈɑððð", 0.72, 0.55, 0.70),
+    "ng": ("hˈɪŋŋŋ", 0.72, 0.58, 0.72),
+}
+
+# Stops, affricates & glides: stress ˈ AFTER consonant before ʌ eliminates
+# Kokoro's phantom leading "ə-" / "əl-" onset.
 CARRIER_CONSONANTS: dict[str, str] = {
     "b": "bˈʌ",
     "k": "kˈʌ",
@@ -203,13 +216,6 @@ CARRIER_CONSONANTS: dict[str, str] = {
     "w": "wˈʌ",
     "y_cons": "jˈʌ",
     "ch": "ʧˈʌ",
-    "m": "mˈʌ",
-    "n": "nˈʌ",
-    "l": "lˈʌ",
-    "r": "ɹˈʌ",
-    "v": "vˈʌ",
-    "z": "zˈʌ",
-    "th_voiced": "ðˈʌ",
 }
 
 DIGRAPH_IDS = {"sh", "ch", "th_unvoiced", "th_voiced", "ng", "kw", "ks"}
@@ -583,14 +589,13 @@ def synthesize_phoneme(kokoro, entry: PhonemeEntry) -> tuple[np.ndarray, str, fl
         audio = normalize_peak(audio, target_peak)
         return audio, token, speed
 
-    if entry.id == "ng":
-        token = "hˈɪŋŋŋ"
-        speed = 0.72
+    if entry.id in SUSTAINED_VOICED_CONSONANTS:
+        token, speed, cut_frac, target_peak = SUSTAINED_VOICED_CONSONANTS[entry.id]
         audio, sr = kokoro.create(token, voice=VOICE, speed=speed, is_phonemes=True)
         trimmed = trim_silence(audio, sr, threshold=0.01, margin_ms=5.0)
-        cut = int(len(trimmed) * 0.58)
+        cut = int(len(trimmed) * cut_frac)
         audio = apply_cosine_fades(trimmed[cut:], sr, 20.0, 28.0)
-        audio = normalize_peak(audio, 0.72)
+        audio = normalize_peak(audio, target_peak)
         return audio, token, speed
 
     if entry.id in CARRIER_CONSONANTS:
@@ -784,9 +789,10 @@ def main() -> int:
     # Verify every non-silent phoneme has exactly one synthesis recipe.
     non_silent_ids = {p.id for p in non_silent_phonemes}
     recipe_ids = (
-        {"u_long_yu", "ng"}
+        {"u_long_yu"}
         | set(S_SLICED_VOWELS)
         | set(TRAILING_FRICATIVES)
+        | set(SUSTAINED_VOICED_CONSONANTS)
         | set(CARRIER_CONSONANTS)
     )
     assert recipe_ids == non_silent_ids, (
