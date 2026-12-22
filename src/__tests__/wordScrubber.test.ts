@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildGroupSpans,
   findBestWsolaOffset,
+  getPeriodicHannWindow,
   locatePointerInSpans,
   mapRailXToTileX,
   type WordSegment,
@@ -550,5 +551,18 @@ describe('findBestWsolaOffset', () => {
     const tinyCompareRes = findBestWsolaOffset(tone, 300, 100, 4, 50, 10, 500);
     expect(Number.isFinite(tinyCompareRes)).toBe(true);
     expect(tinyCompareRes).toBe(10);
+  });
+});
+
+describe('getPeriodicHannWindow', () => {
+  it('satisfies exact 50% constant overlap-add (w[i] + w[i + hop] === 1)', () => {
+    const hop = 672;
+    const win = getPeriodicHannWindow(hop * 2);
+    expect(win.length).toBe(hop * 2);
+    expect(win[0]).toBe(0);
+    expect(win[hop]).toBeCloseTo(1, 6);
+    for (let i = 0; i < hop; i++) {
+      expect(win[i] + win[i + hop]).toBeCloseTo(1, 5);
+    }
   });
 });

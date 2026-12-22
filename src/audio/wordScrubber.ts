@@ -163,11 +163,13 @@ export function findBestWsolaOffset(
   searchRadius: number,
   minStart: number,
   maxStart: number,
+  compareOffset = 0,
 ): number {
+  const safeOffset = Math.max(0, Math.floor(compareOffset));
   const safeMin = Math.max(0, Math.floor(minStart));
   const safeMax = Math.max(
     safeMin,
-    Math.min(Math.floor(maxStart), samples.length - compareLen - 1),
+    Math.min(Math.floor(maxStart), samples.length - safeOffset - compareLen - 1),
   );
   if (safeMax <= safeMin || compareLen <= 4) {
     return safeMin;
@@ -188,9 +190,10 @@ export function findBestWsolaOffset(
 
   // Compute reference energy (subsampled by 4 for fast inner loop).
   const step = compareLen >= 128 ? 4 : 2;
+  const refBase = clampedNatural + safeOffset;
   let refEnergy = 0;
   for (let i = 0; i < compareLen; i += step) {
-    const v = samples[clampedNatural + i];
+    const v = samples[refBase + i];
     refEnergy += v * v;
   }
   if (refEnergy < 1e-7) {
@@ -200,18 +203,19 @@ export function findBestWsolaOffset(
   const invRadius = searchRadius > 0 ? 1 / searchRadius : 0;
 
   const scoreCandidate = (cand: number, stride: number): number => {
+    const candBase = cand + safeOffset;
     let dot = 0;
     let candEnergy = 0;
     for (let i = 0; i < compareLen; i += stride) {
-      const a = samples[clampedNatural + i];
-      const b = samples[cand + i];
+      const a = samples[refBase + i];
+      const b = samples[candBase + i];
       dot += a * b;
       candEnergy += b * b;
     }
     const denom = Math.sqrt(refEnergy * (stride === step ? candEnergy : candEnergy * (stride / step))) + 1e-9;
     const corr = dot / denom;
     // Gentle bias toward targetStart so unvoiced/noisy regions stay anchored.
-    const distPenalty = 0.06 * Math.abs(cand - clampedTarget) * invRadius;
+    const distPenalty = 0.04 * Math.abs(cand - clampedTarget) * invRadius;
     return corr - distPenalty;
   };
 
@@ -229,25 +233,25 @@ export function findBestWsolaOffset(
   // Fine pass (±2 samples at single-sample resolution)
   const fineLo = Math.max(lo, bestOffset - 2);
   const fineHi = Math.min(hi, bestOffset + 2);
-  // Recompute full-resolution reference energy for fine pass.
   let fineRefEnergy = 0;
   for (let i = 0; i < compareLen; i += 2) {
-    const v = samples[clampedNatural + i];
+    const v = samples[refBase + i];
     fineRefEnergy += v * v;
   }
   let fineBestOffset = bestOffset;
   let fineBestScore = -Infinity;
   for (let cand = fineLo; cand <= fineHi; cand += 1) {
+    const candBase = cand + safeOffset;
     let dot = 0;
     let candEnergy = 0;
     for (let i = 0; i < compareLen; i += 2) {
-      const a = samples[clampedNatural + i];
-      const b = samples[cand + i];
+      const a = samples[refBase + i];
+      const b = samples[candBase + i];
       dot += a * b;
       candEnergy += b * b;
     }
     const corr = dot / (Math.sqrt(fineRefEnergy * candEnergy) + 1e-9);
-    const distPenalty = 0.06 * Math.abs(cand - clampedTarget) * invRadius;
+    const distPenalty = 0.04 * Math.abs(cand - clampedTarget) * invRadius;
     const score = corr - distPenalty;
     if (score > fineBestScore) {
       fineBestScore = score;
@@ -258,32 +262,78 @@ export function findBestWsolaOffset(
   return fineBestOffset;
 }
 
+const hannWindowCache = new Map<number, Float32Array>();
+
 /**
- * Generates a Hann window gain curve for 50% overlap-add grains.
- * Adjacent grains spaced by grainDuration / 2 sum identically to 1.0.
+ * Returns a periodic Hann window of length `grainLen` (must be even = 2 * hop).
+ * Periodic Hann satisfies w[i] + w[i + hop] === 1.0 identically (exact COLA),
+ * eliminating any amplitude ripple or modulation when overlapping 50%.
  */
-function createHannCurve(length = 128): Float32Array<ArrayBuffer> {
-  const curve = new Float32Array(new ArrayBuffer(length * 4));
-  for (let i = 0; i < length; i++) {
-    const phase = i / (length - 1);
-    curve[i] = 0.5 * (1 - Math.cos(2 * Math.PI * phase));
+export function getPeriodicHannWindow(grainLen: number): Float32Array {
+  const cached = hannWindowCache.get(grainLen);
+  if (cached) return cached;
+  const win = new Float32Array(grainLen);
+  const scale = (2 * Math.PI) / grainLen;
+  for (let i = 0; i < grainLen; i++) {
+    win[i] = 0.5 * (1 - Math.cos(scale * i));
   }
-  return curve;
+  hannWindowCache.set(grainLen, win);
+  return win;
 }
 
-const HANN_CURVE = createHannCurve(128);
-
-const GRAIN_DURATION_SEC = 0.052; // 52ms window
-const GRAIN_HOP_SEC = GRAIN_DURATION_SEC / 2; // 26ms hop (50% overlap -> unity sum)
-const WSOLA_SEARCH_RADIUS_SEC = 0.012; // ±12ms (~2.5 pitch periods for female voice)
-const LOOKAHEAD_SEC = 0.068; // Schedule slightly ahead for jitter-free audio
-const SCHEDULER_INTERVAL_MS = 18;
+const GRAIN_HOP_SEC = 0.014; // 14ms hop -> 28ms periodic Hann grain (exact 50% COLA)
+const WSOLA_COMPARE_SEC = 0.010; // 10ms (~2 pitch periods) stays phase-locked through pitch glides
+const WSOLA_SEARCH_RADIUS_SEC = 0.009; // ±9ms (~2 pitch periods for female voice)
+const LOOKAHEAD_SEC = 0.056; // 4 hops lookahead for stutter-free audio
+const SCHEDULER_INTERVAL_MS = 12;
 const IDLE_HOLD_SOFTEN_MS = 750;
 const IDLE_HOLD_SILENCE_MS = 1800;
 
-interface ActiveGrain {
-  source: AudioBufferSourceNode;
-  gain: GainNode;
+/**
+ * Schedules a single pre-windowed periodic-Hann grain directly into `dest`.
+ * Pre-baking the window into the grain AudioBuffer avoids per-grain GainNodes
+ * and browser AudioParam setValueCurveAtTime overlap exceptions entirely.
+ */
+function emitWindowedGrain(
+  context: AudioContext,
+  dest: AudioNode,
+  samples: Float32Array,
+  sampleRate: number,
+  readSample: number,
+  grainLenSamples: number,
+  startCtxTime: number,
+  level: number,
+  activeSources: Set<AudioBufferSourceNode>,
+): void {
+  const available = Math.min(grainLenSamples, samples.length - readSample);
+  if (available < 32) return;
+
+  const win = getPeriodicHannWindow(grainLenSamples);
+  const grainBuf = context.createBuffer(1, grainLenSamples, sampleRate);
+  const dst = grainBuf.getChannelData(0);
+  for (let i = 0; i < available; i++) {
+    dst[i] = samples[readSample + i] * win[i] * level;
+  }
+
+  const source = context.createBufferSource();
+  source.buffer = grainBuf;
+  source.connect(dest);
+
+  activeSources.add(source);
+  source.onended = () => {
+    activeSources.delete(source);
+    try {
+      source.disconnect();
+    } catch {
+      // Ignore disconnect errors.
+    }
+  };
+
+  try {
+    source.start(startCtxTime);
+  } catch {
+    activeSources.delete(source);
+  }
 }
 
 /**
@@ -292,7 +342,8 @@ interface ActiveGrain {
  * Drives Web Audio playback directly from the real word's decoded AudioBuffer
  * using pre-aligned phoneme timestamps:
  * - Continuous sounds (vowels, fricatives, nasals, liquids) are smoothly
- *   stretched and sustained at natural pitch using phase-locked WSOLA grains.
+ *   stretched and sustained at natural pitch using phase-locked exact-COLA
+ *   WSOLA grains.
  * - Stop consonants (d, g, b, p, t, k, ch, j, kw, ks) play their natural
  *   coarticulated onset/release cleanly at 1x speed without stuttering.
  * - Silent letters (silent_e) fire a gentle bell chime callback.
@@ -306,7 +357,7 @@ export class WordSlideScrubber {
   private readonly onSilentBell: () => void;
 
   private schedulerTimer: number | null = null;
-  private activeGrains = new Set<ActiveGrain>();
+  private activeGrainSources = new Set<AudioBufferSourceNode>();
   private activeStopSource: AudioBufferSourceNode | null = null;
   private activeStopGain: GainNode | null = null;
 
@@ -319,7 +370,6 @@ export class WordSlideScrubber {
   private targetAudioTimeSec = 0;
   private smoothedAudioTimeSec = 0;
   private lastPointerMoveMs = 0;
-  private holdPhase = 0;
   private lastStopGroupIndex: number | null = null;
   private lastSilentGroupIndex: number | null = null;
 
@@ -430,9 +480,6 @@ export class WordSlideScrubber {
 
     const isFirstGroup = groupIndex === 0;
     const segDur = Math.max(0.035, segEnd - segStart);
-    // For word-initial stops, include a tiny 16ms feather into the following vowel
-    // so it sounds coarticulated (not clipped) and hands off naturally.
-    // For final/medial stops, include a clean margin so the consonant release completes.
     const startSec = Math.max(0, segStart - (isFirstGroup ? 0.004 : 0.014));
     const endSec = Math.min(
       this.buffer.duration,
@@ -477,7 +524,6 @@ export class WordSlideScrubber {
       // Ignore start failures.
     }
 
-    // Track read cursor so a following continuous segment starts coherently.
     this.prevGrainReadSample = Math.round(
       Math.min(this.buffer.length - 1, (startSec + segDur * 0.65) * this.sampleRate),
     );
@@ -511,7 +557,6 @@ export class WordSlideScrubber {
     this.isGrainRunning = true;
     this.nextGrainCtxTime = this.context.currentTime + 0.006;
     this.prevGrainReadSample = Math.round(initialAudioTimeSec * this.sampleRate);
-    this.holdPhase = 0;
 
     this.scheduleGrains();
     if (this.schedulerTimer === null) {
@@ -549,13 +594,17 @@ export class WordSlideScrubber {
 
     const [segStart, segEnd] = this.currentSpan.segment;
     const segDur = Math.max(0.04, segEnd - segStart);
-    const grainLenSamples = Math.round(GRAIN_DURATION_SEC * this.sampleRate);
-    const hopSamples = Math.round(GRAIN_HOP_SEC * this.sampleRate);
+    const hopSamples = Math.max(64, Math.round(GRAIN_HOP_SEC * this.sampleRate));
+    const grainLenSamples = hopSamples * 2;
+    const hopSecExact = hopSamples / this.sampleRate;
+    const grainDurSec = grainLenSamples / this.sampleRate;
+    const compareLen = Math.max(32, Math.round(WSOLA_COMPARE_SEC * this.sampleRate));
+    const compareOffset = Math.max(0, Math.floor((hopSamples - compareLen) / 2));
     const searchRadiusSamples = Math.round(WSOLA_SEARCH_RADIUS_SEC * this.sampleRate);
 
-    // Safe sustain window inside the continuous segment so pausing near an edge
-    // sustains the clean interior of the vowel/continuant rather than a stop transition.
-    const edgeMargin = Math.min(0.028, segDur * 0.16);
+    // Safe sustain core so pausing near an edge sustains the clean interior of
+    // the vowel/continuant rather than repeating an edge transition.
+    const edgeMargin = Math.min(0.024, segDur * 0.14);
     const coreStartSec = Math.min(segEnd - 0.02, segStart + edgeMargin);
     const coreEndSec = Math.max(coreStartSec + 0.015, segEnd - edgeMargin);
 
@@ -563,33 +612,33 @@ export class WordSlideScrubber {
       this.nextGrainCtxTime = now + 0.004;
     }
 
+    const maxPlayableSample = Math.max(0, this.samples.length - grainLenSamples - 1);
+    const minSample = Math.max(
+      0,
+      Math.min(maxPlayableSample, Math.round(segStart * this.sampleRate)),
+    );
+    const maxSample = Math.max(
+      minSample,
+      Math.min(
+        maxPlayableSample,
+        Math.round((segEnd - grainDurSec * 0.45) * this.sampleRate),
+      ),
+    );
+
     while (this.nextGrainCtxTime < now + LOOKAHEAD_SEC) {
       // Smoothly follow pointer target time to prevent touch-jitter warble.
-      const followAlpha = 0.42;
+      const followAlpha = 0.30;
       this.smoothedAudioTimeSec +=
         (this.targetAudioTimeSec - this.smoothedAudioTimeSec) * followAlpha;
 
-      let desiredSec = this.smoothedAudioTimeSec;
-      if (idleMs > 75) {
-        // Gentle micro-oscillation inside the vowel core when held still so
-        // sustained vowels sound lush and organic instead of buzzy.
-        const clampedCore = Math.min(coreEndSec, Math.max(coreStartSec, desiredSec));
-        const maxDrift = Math.min(0.028, (coreEndSec - coreStartSec) * 0.4);
-        this.holdPhase += 0.45;
-        desiredSec = clampedCore + Math.sin(this.holdPhase) * maxDrift;
-      }
+      const desiredSec =
+        idleMs > 75
+          ? Math.min(coreEndSec, Math.max(coreStartSec, this.smoothedAudioTimeSec))
+          : this.smoothedAudioTimeSec;
 
-      const maxPlayableSec = Math.max(0, this.buffer.duration - GRAIN_DURATION_SEC - 0.004);
-      const minBoundSec = Math.max(0, Math.min(maxPlayableSec, segStart - 0.008));
-      const maxBoundSec = Math.max(
-        minBoundSec,
-        Math.min(maxPlayableSec, segEnd - GRAIN_DURATION_SEC * 0.35),
-      );
-
-      const minSample = Math.round(minBoundSec * this.sampleRate);
-      const maxSample = Math.round(maxBoundSec * this.sampleRate);
-      const targetSample = Math.round(
-        Math.min(maxBoundSec, Math.max(minBoundSec, desiredSec)) * this.sampleRate,
+      const targetSample = Math.min(
+        maxSample,
+        Math.max(minSample, Math.round(desiredSec * this.sampleRate)),
       );
 
       let readSample = targetSample;
@@ -599,90 +648,45 @@ export class WordSlideScrubber {
           this.samples,
           naturalNext,
           targetSample,
-          hopSamples,
+          compareLen,
           searchRadiusSamples,
           minSample,
           maxSample,
+          compareOffset,
         );
       }
 
-      const offsetSec = Math.max(
-        0,
-        Math.min(this.buffer.duration - 0.015, readSample / this.sampleRate),
+      emitWindowedGrain(
+        this.context,
+        this.masterGain,
+        this.samples,
+        this.sampleRate,
+        readSample,
+        grainLenSamples,
+        this.nextGrainCtxTime,
+        idleGain,
+        this.activeGrainSources,
       );
-      const grainDur = Math.min(GRAIN_DURATION_SEC, this.buffer.duration - offsetSec);
-      if (grainDur > 0.012) {
-        this.emitGrain(this.nextGrainCtxTime, offsetSec, grainDur, idleGain);
-      }
 
       this.prevGrainReadSample = readSample;
-      this.nextGrainCtxTime += GRAIN_HOP_SEC;
-
-      // Guard against runaway loops if sampleRate or grainLen is tiny.
-      if (grainLenSamples <= 0) break;
-    }
-  }
-
-  private emitGrain(
-    startCtxTime: number,
-    offsetSec: number,
-    durationSec: number,
-    level: number,
-  ): void {
-    const source = this.context.createBufferSource();
-    source.buffer = this.buffer;
-
-    const gain = this.context.createGain();
-    let curve: Float32Array<ArrayBuffer> = HANN_CURVE;
-    if (level < 0.995) {
-      curve = new Float32Array(new ArrayBuffer(HANN_CURVE.length * 4));
-      for (let i = 0; i < HANN_CURVE.length; i++) {
-        curve[i] = HANN_CURVE[i] * level;
-      }
-    }
-
-    try {
-      gain.gain.setValueAtTime(0, startCtxTime);
-      gain.gain.setValueCurveAtTime(curve, startCtxTime, durationSec);
-    } catch {
-      gain.gain.setValueAtTime(level, startCtxTime);
-    }
-
-    source.connect(gain);
-    gain.connect(this.masterGain);
-
-    const record: ActiveGrain = { source, gain };
-    this.activeGrains.add(record);
-    source.onended = () => {
-      this.activeGrains.delete(record);
-      try {
-        gain.disconnect();
-      } catch {
-        // Ignore disconnect errors.
-      }
-    };
-
-    try {
-      source.start(startCtxTime, offsetSec, durationSec + 0.004);
-    } catch {
-      this.activeGrains.delete(record);
+      this.nextGrainCtxTime += hopSecExact;
     }
   }
 
   private hardStopNodes(): void {
-    for (const grain of this.activeGrains) {
+    for (const source of this.activeGrainSources) {
       try {
-        grain.source.stop();
+        source.stop();
       } catch {
         // Already stopped.
       }
       try {
-        grain.gain.disconnect();
+        source.disconnect();
       } catch {
         // Already disconnected.
       }
     }
-    this.activeGrains.clear();
+    this.activeGrainSources.clear();
     if (this.activeStopSource) {
       try {
         this.activeStopSource.stop();
@@ -708,7 +712,7 @@ export class WordSlideScrubber {
  *
  * Plays each phoneme cleanly on entry and, for continuous phonemes (vowels,
  * s, f, m, n, l, r, v, z, sh, th, ng), smoothly sustains the steady core via
- * WSOLA while the child slides slowly across the tile instead of cutting off.
+ * exact-COLA WSOLA while the child slides slowly across the tile.
  */
 export class PhonemeSlideScrubber {
   private readonly context: AudioContext;
@@ -723,12 +727,12 @@ export class PhonemeSlideScrubber {
   private currentSamples: Float32Array | null = null;
   private currentIsContinuous = false;
   private schedulerTimer: number | null = null;
-  private activeGrains = new Set<ActiveGrain>();
+  private activeGrainSources = new Set<AudioBufferSourceNode>();
   private activeOneShotSource: AudioBufferSourceNode | null = null;
   private activeOneShotGain: GainNode | null = null;
   private nextGrainCtxTime = 0;
   private prevGrainReadSample = -1;
-  private holdPhase = 0;
+  private reachedCore = false;
   private lastMoveMs = 0;
 
   constructor(
@@ -787,15 +791,15 @@ export class PhonemeSlideScrubber {
     }
 
     window.setTimeout(() => {
-      for (const g of this.activeGrains) {
+      for (const source of this.activeGrainSources) {
         try {
-          g.source.stop();
-          g.gain.disconnect();
+          source.stop();
+          source.disconnect();
         } catch {
           // Ignore.
         }
       }
-      this.activeGrains.clear();
+      this.activeGrainSources.clear();
       if (this.activeOneShotSource) {
         try {
           this.activeOneShotSource.stop();
@@ -822,11 +826,13 @@ export class PhonemeSlideScrubber {
       return;
     }
 
-    // For continuous phonemes, start playing the onset naturally and seamlessly
-    // sustain the middle core with WSOLA grains while the finger remains on tile.
+    // For continuous phonemes, play cleanly through the onset and sustain
+    // the steady center core with exact-COLA WSOLA grains.
     this.nextGrainCtxTime = this.context.currentTime + 0.006;
-    this.prevGrainReadSample = Math.round(Math.min(0.02, buffer.duration * 0.08) * buffer.sampleRate);
-    this.holdPhase = 0;
+    this.prevGrainReadSample = Math.round(
+      Math.min(0.02, buffer.duration * 0.08) * buffer.sampleRate,
+    );
+    this.reachedCore = false;
 
     this.schedulePhonemeGrains();
     this.schedulerTimer = window.setInterval(() => {
@@ -917,13 +923,23 @@ export class PhonemeSlideScrubber {
       level = Math.max(0.001, 1 - t);
     }
 
-    const hopSamples = Math.round(GRAIN_HOP_SEC * sr);
+    const hopSamples = Math.max(64, Math.round(GRAIN_HOP_SEC * sr));
+    const grainLenSamples = hopSamples * 2;
+    const hopSecExact = hopSamples / sr;
+    const compareLen = Math.max(32, Math.round(WSOLA_COMPARE_SEC * sr));
+    const compareOffset = Math.max(0, Math.floor((hopSamples - compareLen) / 2));
     const searchRadius = Math.round(WSOLA_SEARCH_RADIUS_SEC * sr);
-    const maxOffsetSec = Math.max(0.02, buffer.duration - GRAIN_DURATION_SEC - 0.01);
-    const coreStartSec = Math.min(maxOffsetSec, buffer.duration * 0.24);
-    const coreEndSec = Math.max(coreStartSec + 0.02, Math.min(maxOffsetSec, buffer.duration * 0.68));
-    const coreMidSec = (coreStartSec + coreEndSec) / 2;
-    const coreHalfSpan = Math.max(0.008, (coreEndSec - coreStartSec) / 2);
+
+    const maxPlayableSample = Math.max(0, samples.length - grainLenSamples - 1);
+    const coreStartSample = Math.min(
+      maxPlayableSample,
+      Math.round(buffer.duration * 0.28 * sr),
+    );
+    const coreEndSample = Math.max(
+      coreStartSample,
+      Math.min(maxPlayableSample, Math.round(buffer.duration * 0.62 * sr)),
+    );
+    const coreMidSample = Math.round((coreStartSample + coreEndSample) / 2);
 
     if (this.nextGrainCtxTime < now) {
       this.nextGrainCtxTime = now + 0.004;
@@ -931,69 +947,40 @@ export class PhonemeSlideScrubber {
 
     while (this.nextGrainCtxTime < now + LOOKAHEAD_SEC) {
       const naturalNext = this.prevGrainReadSample + hopSamples;
-      const naturalSec = naturalNext / sr;
 
       let targetSample: number;
-      if (naturalSec < coreEndSec && this.holdPhase === 0) {
-        // Play cleanly through the phoneme onset into its core first.
+      if (!this.reachedCore && naturalNext < coreEndSample) {
         targetSample = naturalNext;
       } else {
-        this.holdPhase += 0.42;
-        const desiredSec = coreMidSec + Math.sin(this.holdPhase) * coreHalfSpan * 0.75;
-        targetSample = Math.round(desiredSec * sr);
+        this.reachedCore = true;
+        targetSample = coreMidSample;
       }
 
       const readSample = findBestWsolaOffset(
         samples,
         naturalNext,
         targetSample,
-        hopSamples,
+        compareLen,
         searchRadius,
-        Math.round(coreStartSec * sr),
-        Math.round(maxOffsetSec * sr),
+        this.reachedCore ? coreStartSample : 0,
+        maxPlayableSample,
+        compareOffset,
       );
 
-      const offsetSec = Math.max(0, Math.min(buffer.duration - 0.015, readSample / sr));
-      const grainDur = Math.min(GRAIN_DURATION_SEC, buffer.duration - offsetSec);
-
-      if (grainDur > 0.012) {
-        const source = this.context.createBufferSource();
-        source.buffer = buffer;
-        const gain = this.context.createGain();
-        let curve: Float32Array<ArrayBuffer> = HANN_CURVE;
-        if (level < 0.995) {
-          curve = new Float32Array(new ArrayBuffer(HANN_CURVE.length * 4));
-          for (let i = 0; i < HANN_CURVE.length; i++) {
-            curve[i] = HANN_CURVE[i] * level;
-          }
-        }
-        try {
-          gain.gain.setValueAtTime(0, this.nextGrainCtxTime);
-          gain.gain.setValueCurveAtTime(curve, this.nextGrainCtxTime, grainDur);
-        } catch {
-          gain.gain.setValueAtTime(level, this.nextGrainCtxTime);
-        }
-        source.connect(gain);
-        gain.connect(this.masterGain);
-        const rec: ActiveGrain = { source, gain };
-        this.activeGrains.add(rec);
-        source.onended = () => {
-          this.activeGrains.delete(rec);
-          try {
-            gain.disconnect();
-          } catch {
-            // Ignore.
-          }
-        };
-        try {
-          source.start(this.nextGrainCtxTime, offsetSec, grainDur + 0.004);
-        } catch {
-          this.activeGrains.delete(rec);
-        }
-      }
+      emitWindowedGrain(
+        this.context,
+        this.masterGain,
+        samples,
+        sr,
+        readSample,
+        grainLenSamples,
+        this.nextGrainCtxTime,
+        level,
+        this.activeGrainSources,
+      );
 
       this.prevGrainReadSample = readSample;
-      this.nextGrainCtxTime += GRAIN_HOP_SEC;
+      this.nextGrainCtxTime += hopSecExact;
     }
   }
 }
