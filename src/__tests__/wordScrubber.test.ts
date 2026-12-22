@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildGroupSpans,
-  findBestWsolaOffset,
-  getPeriodicHannWindow,
+  buildSeamlessLoopSamples,
   locatePointerInSpans,
   mapRailXToTileX,
   type WordSegment,
@@ -395,174 +394,80 @@ describe('locatePointerInSpans', () => {
   });
 });
 
-describe('findBestWsolaOffset', () => {
-  it('locks to exact prevNaturalStart when targetStart is close (1x speed bit-exact reconstruction)', () => {
+describe('buildSeamlessLoopSamples', () => {
+  it('builds a pitch-locked zero-seam loop for a voiced periodic vowel with decaying amplitude', () => {
     const sampleRate = 24000;
-    const samples = new Float32Array(sampleRate);
-    for (let i = 0; i < samples.length; i++) {
-      samples[i] = Math.sin((2 * Math.PI * 200 * i) / sampleRate);
+    const period = 100; // 240 Hz
+    const totalSamples = Math.round(0.3 * sampleRate);
+    const samples = new Float32Array(totalSamples);
+    for (let i = 0; i < totalSamples; i++) {
+      const env = 0.8 - 0.35 * (i / totalSamples);
+      const phase = (2 * Math.PI * i) / period;
+      samples[i] = env * (0.7 * Math.sin(phase) + 0.3 * Math.sin(2 * phase + 0.4));
     }
 
-    const compareLen = 624;
-    const lockThreshold = Math.max(4, Math.floor(compareLen * 0.14)); // 87
-    const prevNaturalStart = 4800;
+    const res = buildSeamlessLoopSamples(samples, sampleRate, 0.02, 0.28, false);
+    expect(res.isLoopable).toBe(true);
+    expect(res.loopStartSample).toBeGreaterThan(0);
+    expect(res.loopEndSample).toBe(res.samples.length);
 
-    expect(
-      findBestWsolaOffset(
-        samples,
-        prevNaturalStart,
-        prevNaturalStart,
-        compareLen,
-        288,
-        0,
-        samples.length - compareLen - 1,
-      ),
-    ).toBe(prevNaturalStart);
+    const loop = res.samples.subarray(res.loopStartSample, res.loopEndSample);
+    expect(loop.length).toBeGreaterThanOrEqual(period * 2);
 
-    expect(
-      findBestWsolaOffset(
-        samples,
-        prevNaturalStart,
-        prevNaturalStart + lockThreshold,
-        compareLen,
-        288,
-        0,
-        samples.length - compareLen - 1,
-      ),
-    ).toBe(prevNaturalStart);
+    // Loop length locks closely to an integer multiple of the pitch period
+    const remainder = loop.length % period;
+    const distToMultiple = Math.min(remainder, period - remainder);
+    expect(distToMultiple).toBeLessThanOrEqual(2);
 
-    expect(
-      findBestWsolaOffset(
-        samples,
-        prevNaturalStart,
-        prevNaturalStart - lockThreshold,
-        compareLen,
-        288,
-        0,
-        samples.length - compareLen - 1,
-      ),
-    ).toBe(prevNaturalStart);
+    // Repeating the loop back-to-back keeps near-1.0 periodic correlation
+    const doubled = new Float32Array(loop.length * 2);
+    doubled.set(loop, 0);
+    doubled.set(loop, loop.length);
+    const wrapCorr = normalizedCorrelation(
+      doubled,
+      loop.length - period,
+      loop.length,
+      period,
+    );
+    expect(wrapCorr).toBeGreaterThan(0.98);
+
+    // Seam transition from loop[last] -> loop[0] has no click
+    let maxAdjDiff = 0;
+    for (let i = 1; i < loop.length; i++) {
+      const d = Math.abs(loop[i] - loop[i - 1]);
+      if (d > maxAdjDiff) maxAdjDiff = d;
+    }
+    const seamDiff = Math.abs(loop[0] - loop[loop.length - 1]);
+    expect(seamDiff).toBeLessThanOrEqual(maxAdjDiff * 1.25);
   });
 
-  it('finds phase-aligned offsets on a 200Hz sine wave at 24000Hz (period = 120 samples)', () => {
+  it('builds an equal-power crossfaded loop for unvoiced fricatives', () => {
     const sampleRate = 24000;
-    const freqHz = 200;
-    const period = sampleRate / freqHz; // 120 samples
-    const samples = new Float32Array(sampleRate);
-    for (let i = 0; i < samples.length; i++) {
-      samples[i] = Math.sin((2 * Math.PI * freqHz * i) / sampleRate);
+    const totalSamples = Math.round(0.2 * sampleRate);
+    const samples = new Float32Array(totalSamples);
+    let seed = 12345;
+    for (let i = 0; i < totalSamples; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      samples[i] = ((seed / 0xffffffff) * 2 - 1) * 0.4;
     }
 
-    const compareLen = 624; // 26ms hop at 24kHz
-    const searchRadius = 288; // ±12ms at 24kHz
-    const minStart = 2000;
-    const maxStart = 12000;
-
-    const testCases = [
-      // Holding still / repeating (backward jump of 1 hop)
-      { prevNaturalStart: 4800, targetStart: 4176 },
-      // Odd natural start + non-multiple-of-120 target
-      { prevNaturalStart: 4837, targetStart: 4225 },
-      // Stretching forward (skipping ahead)
-      { prevNaturalStart: 4837, targetStart: 5490 },
-      // Near tight lower/upper boundaries
-      { prevNaturalStart: 3025, targetStart: 2050 },
-      { prevNaturalStart: 10025, targetStart: 11900 },
-    ];
-
-    for (const { prevNaturalStart, targetStart } of testCases) {
-      const offset = findBestWsolaOffset(
-        samples,
-        prevNaturalStart,
-        targetStart,
-        compareLen,
-        searchRadius,
-        minStart,
-        maxStart,
-      );
-
-      expect(offset).toBeGreaterThanOrEqual(minStart);
-      expect(offset).toBeLessThanOrEqual(maxStart);
-      expect(offset + compareLen).toBeLessThanOrEqual(samples.length);
-
-      const corr = normalizedCorrelation(
-        samples,
-        prevNaturalStart,
-        offset,
-        compareLen,
-      );
-      expect(corr).toBeGreaterThan(0.98);
-
-      // Phase distance modulo period (120 samples) should be 0 (or within 1 sample)
-      const phaseDiff = Math.abs(offset - prevNaturalStart) % period;
-      const wrappedPhaseDiff = Math.min(phaseDiff, period - phaseDiff);
-      expect(wrappedPhaseDiff).toBeLessThanOrEqual(1);
+    const res = buildSeamlessLoopSamples(samples, sampleRate, 0.01, 0.19, true);
+    expect(res.isLoopable).toBe(true);
+    expect(res.loopEndSample - res.loopStartSample).toBeGreaterThan(400);
+    for (let i = 0; i < res.samples.length; i++) {
+      expect(Number.isFinite(res.samples[i])).toBe(true);
     }
   });
 
-  it('safely handles silent buffers and tight bounds without NaN or out-of-bounds indices', () => {
-    const silent = new Float32Array(4000);
-    const silentResult = findBestWsolaOffset(silent, 1500, 900, 512, 240, 200, 3000);
-    expect(Number.isFinite(silentResult)).toBe(true);
-    expect(silentResult).toBe(900);
+  it('falls back safely on very short or out-of-range segments', () => {
+    const sampleRate = 24000;
+    const samples = new Float32Array(400).fill(0.2);
+    const shortRes = buildSeamlessLoopSamples(samples, sampleRate, 0, 0.01, false);
+    expect(shortRes.isLoopable).toBe(false);
+    expect(shortRes.samples.length).toBeGreaterThan(0);
 
-    // Very quiet buffer below refEnergy threshold (1e-7)
-    const quiet = new Float32Array(4000).fill(1e-6);
-    const quietResult = findBestWsolaOffset(quiet, 1500, 950, 512, 240, 200, 3000);
-    expect(Number.isFinite(quietResult)).toBe(true);
-    expect(quietResult).toBe(950);
-
-    // Active signal for boundary edge cases
-    const tone = new Float32Array(1000);
-    for (let i = 0; i < tone.length; i++) {
-      tone[i] = Math.sin((2 * Math.PI * 200 * i) / 24000);
-    }
-
-    // Exact single-point bounds: minStart === maxStart
-    expect(findBestWsolaOffset(tone, 500, 200, 200, 100, 300, 300)).toBe(300);
-
-    // Inverted bounds: maxStart < minStart
-    const inverted = findBestWsolaOffset(tone, 500, 200, 200, 100, 400, 300);
-    expect(Number.isFinite(inverted)).toBe(true);
-    expect(inverted).toBe(400);
-
-    // Negative / overflowing bounds & out-of-range targets
-    const clampedHigh = findBestWsolaOffset(tone, 800, 5000, 300, 150, -50, 5000);
-    expect(Number.isFinite(clampedHigh)).toBe(true);
-    expect(clampedHigh).toBeGreaterThanOrEqual(0);
-    expect(clampedHigh).toBeLessThanOrEqual(tone.length - 300 - 1);
-
-    const clampedLow = findBestWsolaOffset(tone, 100, -500, 300, 150, -50, 600);
-    expect(Number.isFinite(clampedLow)).toBe(true);
-    expect(clampedLow).toBeGreaterThanOrEqual(0);
-    expect(clampedLow).toBeLessThanOrEqual(tone.length - 300 - 1);
-
-    // Zero searchRadius
-    const zeroRadius = findBestWsolaOffset(tone, 400, 100, 200, 0, 50, 600);
-    expect(Number.isFinite(zeroRadius)).toBe(true);
-    expect(zeroRadius).toBe(100);
-
-    // Short buffer (smaller than compareLen) & tiny compareLen
-    const tiny = new Float32Array(100).fill(0.5);
-    const shortBufRes = findBestWsolaOffset(tiny, 10, 50, 200, 50, 0, 80);
-    expect(Number.isFinite(shortBufRes)).toBe(true);
-    expect(shortBufRes).toBe(0);
-
-    const tinyCompareRes = findBestWsolaOffset(tone, 300, 100, 4, 50, 10, 500);
-    expect(Number.isFinite(tinyCompareRes)).toBe(true);
-    expect(tinyCompareRes).toBe(10);
-  });
-});
-
-describe('getPeriodicHannWindow', () => {
-  it('satisfies exact 50% constant overlap-add (w[i] + w[i + hop] === 1)', () => {
-    const hop = 672;
-    const win = getPeriodicHannWindow(hop * 2);
-    expect(win.length).toBe(hop * 2);
-    expect(win[0]).toBe(0);
-    expect(win[hop]).toBeCloseTo(1, 6);
-    for (let i = 0; i < hop; i++) {
-      expect(win[i] + win[i + hop]).toBeCloseTo(1, 5);
-    }
+    const emptyRes = buildSeamlessLoopSamples(samples, sampleRate, 5, 6, false);
+    expect(emptyRes.isLoopable).toBe(false);
+    expect(emptyRes.samples.length).toBe(0);
   });
 });

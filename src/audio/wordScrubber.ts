@@ -23,6 +23,19 @@ export interface PointerSpanLocation {
   audioTimeSec: number | null;
 }
 
+export interface SeamlessLoopData {
+  /** Onset samples followed seamlessly by the crossfaded loop body. */
+  samples: Float32Array;
+  /** Loop start index in samples (onset ends here). */
+  loopStartSample: number;
+  /** Loop end index in samples (equals samples.length). */
+  loopEndSample: number;
+  /** Whether a seamless sustain loop was built (false for very short clips). */
+  isLoopable: boolean;
+}
+
+const UNVOICED_CONTINUANTS = new Set(['s', 'sh', 'f', 'th_unvoiced', 'h']);
+
 /**
  * Builds visual bounding spans for each sound group and pairs non-silent groups
  * 1:1 with aligned word audio segments when available.
@@ -93,7 +106,10 @@ export function mapRailXToTileX(
   if (wordSpan <= 0) return clientX;
 
   const usableRailWidth = Math.max(1, railRect.width - knobInsetPx * 2);
-  const progress = Math.min(1, Math.max(0, (clientX - (railRect.left + knobInsetPx)) / usableRailWidth));
+  const progress = Math.min(
+    1,
+    Math.max(0, (clientX - (railRect.left + knobInsetPx)) / usableRailWidth),
+  );
   return firstLeft + progress * wordSpan;
 }
 
@@ -147,206 +163,325 @@ export function locatePointerInSpans(
   };
 }
 
-/**
- * WSOLA (Waveform Similarity Overlap-Add) phase matcher.
- *
- * Searches within ±searchRadius around targetStart to find the sample offset
- * whose waveform best correlates with the natural continuation of the previous
- * grain (prevNaturalStart). This keeps pitch natural and prevents metallic
- * phase cancellation when stretching or sustaining voiced speech.
- */
-export function findBestWsolaOffset(
-  samples: Float32Array,
-  prevNaturalStart: number,
-  targetStart: number,
-  compareLen: number,
-  searchRadius: number,
-  minStart: number,
-  maxStart: number,
-  compareOffset = 0,
-): number {
-  const safeOffset = Math.max(0, Math.floor(compareOffset));
-  const safeMin = Math.max(0, Math.floor(minStart));
-  const safeMax = Math.max(
-    safeMin,
-    Math.min(Math.floor(maxStart), samples.length - safeOffset - compareLen - 1),
-  );
-  if (safeMax <= safeMin || compareLen <= 4) {
-    return safeMin;
-  }
-
-  const clampedTarget = Math.min(safeMax, Math.max(safeMin, Math.round(targetStart)));
-  const clampedNatural = Math.min(safeMax, Math.max(safeMin, Math.round(prevNaturalStart)));
-
-  // If moving near 1x speed, stay locked to the exact natural continuation for
-  // bit-exact zero-artifact reconstruction of the original recording.
-  if (Math.abs(clampedTarget - clampedNatural) <= Math.max(4, Math.floor(compareLen * 0.14))) {
-    return clampedNatural;
-  }
-
-  const lo = Math.max(safeMin, clampedTarget - Math.floor(searchRadius));
-  const hi = Math.min(safeMax, clampedTarget + Math.floor(searchRadius));
-  if (lo >= hi) return clampedTarget;
-
-  // Compute reference energy (subsampled by 4 for fast inner loop).
-  const step = compareLen >= 128 ? 4 : 2;
-  const refBase = clampedNatural + safeOffset;
-  let refEnergy = 0;
-  for (let i = 0; i < compareLen; i += step) {
-    const v = samples[refBase + i];
-    refEnergy += v * v;
-  }
-  if (refEnergy < 1e-7) {
-    return clampedTarget;
-  }
-
-  const invRadius = searchRadius > 0 ? 1 / searchRadius : 0;
-
-  const scoreCandidate = (cand: number, stride: number): number => {
-    const candBase = cand + safeOffset;
-    let dot = 0;
-    let candEnergy = 0;
-    for (let i = 0; i < compareLen; i += stride) {
-      const a = samples[refBase + i];
-      const b = samples[candBase + i];
-      dot += a * b;
-      candEnergy += b * b;
-    }
-    const denom = Math.sqrt(refEnergy * (stride === step ? candEnergy : candEnergy * (stride / step))) + 1e-9;
-    const corr = dot / denom;
-    // Gentle bias toward targetStart so unvoiced/noisy regions stay anchored.
-    const distPenalty = 0.04 * Math.abs(cand - clampedTarget) * invRadius;
-    return corr - distPenalty;
-  };
-
-  // Coarse pass (step 2 samples)
-  let bestOffset = clampedTarget;
-  let bestScore = -Infinity;
-  for (let cand = lo; cand <= hi; cand += 2) {
-    const s = scoreCandidate(cand, step);
-    if (s > bestScore) {
-      bestScore = s;
-      bestOffset = cand;
-    }
-  }
-
-  // Fine pass (±2 samples at single-sample resolution)
-  const fineLo = Math.max(lo, bestOffset - 2);
-  const fineHi = Math.min(hi, bestOffset + 2);
-  let fineRefEnergy = 0;
-  for (let i = 0; i < compareLen; i += 2) {
-    const v = samples[refBase + i];
-    fineRefEnergy += v * v;
-  }
-  let fineBestOffset = bestOffset;
-  let fineBestScore = -Infinity;
-  for (let cand = fineLo; cand <= fineHi; cand += 1) {
-    const candBase = cand + safeOffset;
-    let dot = 0;
-    let candEnergy = 0;
-    for (let i = 0; i < compareLen; i += 2) {
-      const a = samples[refBase + i];
-      const b = samples[candBase + i];
-      dot += a * b;
-      candEnergy += b * b;
-    }
-    const corr = dot / (Math.sqrt(fineRefEnergy * candEnergy) + 1e-9);
-    const distPenalty = 0.04 * Math.abs(cand - clampedTarget) * invRadius;
-    const score = corr - distPenalty;
-    if (score > fineBestScore) {
-      fineBestScore = score;
-      fineBestOffset = cand;
-    }
-  }
-
-  return fineBestOffset;
-}
-
-const hannWindowCache = new Map<number, Float32Array>();
-
-/**
- * Returns a periodic Hann window of length `grainLen` (must be even = 2 * hop).
- * Periodic Hann satisfies w[i] + w[i + hop] === 1.0 identically (exact COLA),
- * eliminating any amplitude ripple or modulation when overlapping 50%.
- */
-export function getPeriodicHannWindow(grainLen: number): Float32Array {
-  const cached = hannWindowCache.get(grainLen);
-  if (cached) return cached;
-  const win = new Float32Array(grainLen);
-  const scale = (2 * Math.PI) / grainLen;
-  for (let i = 0; i < grainLen; i++) {
-    win[i] = 0.5 * (1 - Math.cos(scale * i));
-  }
-  hannWindowCache.set(grainLen, win);
-  return win;
-}
-
-const GRAIN_HOP_SEC = 0.014; // 14ms hop -> 28ms periodic Hann grain (exact 50% COLA)
-const WSOLA_COMPARE_SEC = 0.010; // 10ms (~2 pitch periods) stays phase-locked through pitch glides
-const WSOLA_SEARCH_RADIUS_SEC = 0.009; // ±9ms (~2 pitch periods for female voice)
-const LOOKAHEAD_SEC = 0.056; // 4 hops lookahead for stutter-free audio
-const SCHEDULER_INTERVAL_MS = 12;
-const IDLE_HOLD_SOFTEN_MS = 750;
-const IDLE_HOLD_SILENCE_MS = 1800;
-
-/**
- * Schedules a single pre-windowed periodic-Hann grain directly into `dest`.
- * Pre-baking the window into the grain AudioBuffer avoids per-grain GainNodes
- * and browser AudioParam setValueCurveAtTime overlap exceptions entirely.
- */
-function emitWindowedGrain(
-  context: AudioContext,
-  dest: AudioNode,
-  samples: Float32Array,
+function buildEqualPowerLoop(
+  seg: Float32Array,
   sampleRate: number,
-  readSample: number,
-  grainLenSamples: number,
-  startCtxTime: number,
-  level: number,
-  activeSources: Set<AudioBufferSourceNode>,
-): void {
-  const available = Math.min(grainLenSamples, samples.length - readSample);
-  if (available < 32) return;
-
-  const win = getPeriodicHannWindow(grainLenSamples);
-  const grainBuf = context.createBuffer(1, grainLenSamples, sampleRate);
-  const dst = grainBuf.getChannelData(0);
-  for (let i = 0; i < available; i++) {
-    dst[i] = samples[readSample + i] * win[i] * level;
+): SeamlessLoopData {
+  const n = seg.length;
+  const cf = Math.min(Math.round(0.018 * sampleRate), Math.floor(n / 4));
+  if (cf < 16 || n < cf * 3) {
+    return {
+      samples: seg.slice(),
+      loopStartSample: 0,
+      loopEndSample: n,
+      isLoopable: false,
+    };
   }
 
-  const source = context.createBufferSource();
-  source.buffer = grainBuf;
-  source.connect(dest);
+  const onsetEnd = Math.floor(n * 0.15);
+  const maxBodyEnd = Math.min(n - cf, Math.floor(n * 0.85));
+  const loopLen = Math.max(cf * 2, maxBodyEnd - onsetEnd);
+  if (onsetEnd + loopLen + cf > n) {
+    return {
+      samples: seg.slice(),
+      loopStartSample: 0,
+      loopEndSample: n,
+      isLoopable: false,
+    };
+  }
 
-  activeSources.add(source);
-  source.onended = () => {
-    activeSources.delete(source);
-    try {
-      source.disconnect();
-    } catch {
-      // Ignore disconnect errors.
-    }
+  const out = new Float32Array(onsetEnd + loopLen);
+  out.set(seg.subarray(0, onsetEnd), 0);
+  out.set(seg.subarray(onsetEnd, onsetEnd + loopLen), onsetEnd);
+
+  // Equal-power sin/cos crossfade of the tail [onsetEnd+loopLen .. +cf] into
+  // the loop head [onsetEnd .. +cf] so wrapping from end -> start is seamless.
+  const denom = Math.max(1, cf - 1);
+  for (let i = 0; i < cf; i++) {
+    const angle = (Math.PI * 0.5 * i) / denom;
+    const wIn = Math.sin(angle);
+    const wOut = Math.cos(angle);
+    out[onsetEnd + i] =
+      seg[onsetEnd + i] * wIn + seg[onsetEnd + loopLen + i] * wOut;
+  }
+
+  return {
+    samples: out,
+    loopStartSample: onsetEnd,
+    loopEndSample: onsetEnd + loopLen,
+    isLoopable: true,
   };
-
-  try {
-    source.start(startCtxTime);
-  } catch {
-    activeSources.delete(source);
-  }
 }
 
 /**
- * Pitch-preserving real-word continuous slide scrubber.
+ * Builds a single click-free, pitch-locked seamless sustain buffer from a
+ * continuous speech segment (vowel, nasal, liquid, or fricative).
  *
- * Drives Web Audio playback directly from the real word's decoded AudioBuffer
- * using pre-aligned phoneme timestamps:
- * - Continuous sounds (vowels, fricatives, nasals, liquids) are smoothly
- *   stretched and sustained at natural pitch using phase-locked exact-COLA
- *   WSOLA grains.
- * - Stop consonants (d, g, b, p, t, k, ch, j, kw, ks) play their natural
- *   coarticulated onset/release cleanly at 1x speed without stuttering.
- * - Silent letters (silent_e) fire a gentle bell chime callback.
+ * The returned buffer starts with the natural onset of the segment and flows
+ * directly into a phase-matched, RMS-leveled loop (`[loopStartSample, loopEndSample]`)
+ * designed to run natively on the Web Audio C++ thread via `source.loop = true`
+ * — with zero timers, zero grain clicks, and zero periodic stutter.
+ */
+export function buildSeamlessLoopSamples(
+  sourceSamples: Float32Array,
+  sampleRate: number,
+  startSec: number,
+  endSec: number,
+  isUnvoiced = false,
+): SeamlessLoopData {
+  const s0 = Math.max(0, Math.min(sourceSamples.length, Math.round(startSec * sampleRate)));
+  const s1 = Math.max(s0, Math.min(sourceSamples.length, Math.round(endSec * sampleRate)));
+  const seg = sourceSamples.subarray(s0, s1);
+  const n = seg.length;
+
+  if (n < Math.round(0.035 * sampleRate)) {
+    return {
+      samples: seg.slice(),
+      loopStartSample: 0,
+      loopEndSample: n,
+      isLoopable: false,
+    };
+  }
+
+  if (isUnvoiced) {
+    return buildEqualPowerLoop(seg, sampleRate);
+  }
+
+  // Voiced continuant (vowel, nasal, liquid, voiced fricative):
+  // 1. Scan for the steadiest high-periodicity region inside the interior.
+  const minLag = Math.max(16, Math.round(sampleRate / 360)); // 360 Hz max F0
+  const maxLag = Math.max(minLag + 8, Math.round(sampleRate / 110)); // 110 Hz min F0
+  const winLen = Math.max(32, Math.round(0.014 * sampleRate)); // 14ms analysis window
+
+  const loScan = Math.floor(n * 0.12);
+  const hiScan = n - maxLag - winLen - Math.floor(n * 0.10);
+  if (hiScan <= loScan) {
+    return buildEqualPowerLoop(seg, sampleRate);
+  }
+
+  let bestScore = -1;
+  let bestPos = loScan;
+  let bestT0 = Math.round(sampleRate / 210);
+  const posStep = Math.max(1, Math.floor((hiScan - loScan) / 18));
+  const innerStride = winLen >= 256 ? 4 : 2;
+  const lagStep = Math.max(1, Math.round(sampleRate / 24000) * 2);
+
+  for (let pos = loScan; pos < hiScan; pos += posStep) {
+    let ae = 0;
+    for (let i = 0; i < winLen; i += innerStride) {
+      const v = seg[pos + i];
+      ae += v * v;
+    }
+    if (ae < 1e-6) continue;
+
+    let locR = -1;
+    let locLag = minLag;
+    const lagLimit = Math.min(maxLag, n - pos - winLen);
+    for (let lag = minLag; lag < lagLimit; lag += lagStep) {
+      let dot = 0;
+      let be = 0;
+      for (let i = 0; i < winLen; i += innerStride) {
+        const a = seg[pos + i];
+        const b = seg[pos + lag + i];
+        dot += a * b;
+        be += b * b;
+      }
+      const r = dot / (Math.sqrt(ae * be) + 1e-9);
+      if (r > locR) {
+        locR = r;
+        locLag = lag;
+      }
+    }
+
+    const rms = Math.sqrt(ae / (winLen / innerStride));
+    const score = locR * (0.65 + 0.35 * Math.min(1, rms / 0.15));
+    if (score > bestScore) {
+      bestScore = score;
+      bestPos = pos;
+      bestT0 = locLag;
+    }
+  }
+
+  // 2. Refine T0 at single-sample precision around bestPos.
+  let aeFull = 0;
+  for (let i = 0; i < winLen; i += 2) {
+    const v = seg[bestPos + i];
+    aeFull += v * v;
+  }
+  let refinedR = -1;
+  let T0 = bestT0;
+  const refineLo = Math.max(minLag, bestT0 - lagStep - 2);
+  const refineHi = Math.min(maxLag, bestT0 + lagStep + 2);
+  for (let lag = refineLo; lag <= refineHi; lag += 1) {
+    if (bestPos + lag + winLen >= n) break;
+    let dot = 0;
+    let be = 0;
+    for (let i = 0; i < winLen; i += 2) {
+      const a = seg[bestPos + i];
+      const b = seg[bestPos + lag + i];
+      dot += a * b;
+      be += b * b;
+    }
+    const r = dot / (Math.sqrt(aeFull * be) + 1e-9);
+    if (r > refinedR) {
+      refinedR = r;
+      T0 = lag;
+    }
+  }
+
+  // If low periodicity (e.g. noisy voiced fricative), use equal-power noise loop.
+  if (refinedR < 0.72) {
+    return buildEqualPowerLoop(seg, sampleRate);
+  }
+
+  // 3. Find the best multi-period loop length L (2..8 pitch periods) whose tail
+  // matches the head over 1 exact pitch period `cf = T0`.
+  const cf = T0;
+  let headE = 0;
+  for (let i = 0; i < cf; i += 2) {
+    const v = seg[bestPos + i];
+    headE += v * v;
+  }
+  headE += 1e-9;
+
+  let bestL = Math.min(3 * T0, n - bestPos - cf);
+  let bestLoopScore = -Infinity;
+  const searchHalf = Math.max(2, Math.floor(T0 / 3));
+
+  for (let k = 2; k <= 8; k++) {
+    const targetL = k * T0;
+    if (bestPos + targetL + cf + searchHalf >= n) break;
+    const lLo = Math.max(T0, targetL - searchHalf);
+    const lHi = Math.min(n - bestPos - cf, targetL + searchHalf);
+    const periodBonus = k >= 3 && k <= 6 ? 0.02 : 0;
+
+    for (let L = lLo; L <= lHi; L += 2) {
+      let dot = 0;
+      let tailE = 0;
+      for (let i = 0; i < cf; i += 2) {
+        const a = seg[bestPos + i];
+        const b = seg[bestPos + L + i];
+        dot += a * b;
+        tailE += b * b;
+      }
+      const r = dot / (Math.sqrt(headE * tailE) + 1e-9);
+      if (r + periodBonus > bestLoopScore) {
+        bestLoopScore = r + periodBonus;
+        bestL = L;
+      }
+    }
+  }
+
+  // Fine single-sample refinement around bestL.
+  const fineLo = Math.max(T0, bestL - 2);
+  const fineHi = Math.min(n - bestPos - cf, bestL + 2);
+  let fineBestL = bestL;
+  let fineBestR = -Infinity;
+  for (let L = fineLo; L <= fineHi; L += 1) {
+    let dot = 0;
+    let tailE = 0;
+    for (let i = 0; i < cf; i += 1) {
+      const a = seg[bestPos + i];
+      const b = seg[bestPos + L + i];
+      dot += a * b;
+      tailE += b * b;
+    }
+    const r = dot / (Math.sqrt(headE * 2 * tailE) + 1e-9);
+    if (r > fineBestR) {
+      fineBestR = r;
+      fineBestL = L;
+    }
+  }
+
+  const L = Math.min(fineBestL, n - bestPos - cf);
+  if (L < T0) {
+    return buildEqualPowerLoop(seg, sampleRate);
+  }
+
+  // 4. Gently equalize start/end loudness across the loop so there is zero
+  // amplitude pulsing, then cosine-crossfade the 1-period overlap so wrapping
+  // from loop[L - 1] -> loop[0] lands on exact original adjacent samples.
+  const rawLen = L + cf;
+  const raw = new Float32Array(rawLen);
+  let startSq = 0;
+  let endSq = 0;
+  for (let i = 0; i < cf; i++) {
+    const a = seg[bestPos + i];
+    const b = seg[bestPos + L + i];
+    startSq += a * a;
+    endSq += b * b;
+  }
+  const rmsStart = Math.sqrt(startSq / cf) + 1e-6;
+  const rmsEnd = Math.sqrt(endSq / cf) + 1e-6;
+  const endGain = Math.min(1.45, Math.max(0.7, rmsStart / rmsEnd));
+  const invRawDenom = Math.max(1, rawLen - 1);
+
+  for (let i = 0; i < rawLen; i++) {
+    const gain = 1 + ((endGain - 1) * i) / invRawDenom;
+    raw[i] = seg[bestPos + i] * gain;
+  }
+
+  const out = new Float32Array(bestPos + L);
+  out.set(seg.subarray(0, bestPos), 0);
+  out.set(raw.subarray(0, L), bestPos);
+
+  const cfDenom = Math.max(1, cf - 1);
+  for (let i = 0; i < cf; i++) {
+    const wIn = 0.5 * (1 - Math.cos((Math.PI * i) / cfDenom));
+    const wOut = 1 - wIn;
+    out[bestPos + i] = raw[i] * wIn + raw[L + i] * wOut;
+  }
+
+  return {
+    samples: out,
+    loopStartSample: bestPos,
+    loopEndSample: bestPos + L,
+    isLoopable: true,
+  };
+}
+
+interface CachedLoopBuffer {
+  audioBuffer: AudioBuffer;
+  loopStartSec: number;
+  loopEndSec: number;
+  isLoopable: boolean;
+}
+
+function createAudioBufferFromLoop(
+  context: AudioContext,
+  loop: SeamlessLoopData,
+  sampleRate: number,
+): CachedLoopBuffer {
+  const audioBuffer = context.createBuffer(1, Math.max(1, loop.samples.length), sampleRate);
+  audioBuffer.getChannelData(0).set(loop.samples);
+  return {
+    audioBuffer,
+    loopStartSec: loop.loopStartSample / sampleRate,
+    loopEndSec: loop.loopEndSample / sampleRate,
+    isLoopable: loop.isLoopable,
+  };
+}
+
+interface ActiveVoice {
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+}
+
+const SUSTAIN_HOLD_FULL_SEC = 1.45;
+const SUSTAIN_FADE_TAIL_SEC = 0.75;
+
+/**
+ * Smooth, native Web Audio real-word continuous slide engine.
+ *
+ * Uses pre-aligned phoneme timestamps directly on the real word's decoded
+ * AudioBuffer:
+ * - Continuous sounds (vowels, fricatives, nasals, liquids) play the natural
+ *   coarticulated onset from the real word and seamlessly enter a native C++
+ *   pitch-locked `AudioBufferSourceNode` loop (`loop = true`) — completely
+ *   eliminating granular buzz, timer jitter, and rhythmic stuttering.
+ * - Stop consonants (d, g, b, p, t, k, ch, j, kw, ks) play their crisp
+ *   coarticulated onset or release cleanly at 1x speed.
+ * - Silent letters (`silent_e`) play a gentle bell chime once on entry.
  */
 export class WordSlideScrubber {
   private readonly context: AudioContext;
@@ -356,22 +491,11 @@ export class WordSlideScrubber {
   private readonly masterGain: GainNode;
   private readonly onSilentBell: () => void;
 
-  private schedulerTimer: number | null = null;
-  private activeGrainSources = new Set<AudioBufferSourceNode>();
-  private activeStopSource: AudioBufferSourceNode | null = null;
-  private activeStopGain: GainNode | null = null;
-
+  private readonly loopCache = new Map<number, CachedLoopBuffer>();
+  private activeVoice: ActiveVoice | null = null;
+  private fadingVoices = new Set<ActiveVoice>();
   private isDisposed = false;
-  private isGrainRunning = false;
-  private nextGrainCtxTime = 0;
-  private prevGrainReadSample = -1;
-
-  private currentSpan: GroupSpan | null = null;
-  private targetAudioTimeSec = 0;
-  private smoothedAudioTimeSec = 0;
-  private lastPointerMoveMs = 0;
-  private lastStopGroupIndex: number | null = null;
-  private lastSilentGroupIndex: number | null = null;
+  private activeGroupIndex: number | null = null;
 
   constructor(
     context: AudioContext,
@@ -389,69 +513,34 @@ export class WordSlideScrubber {
     this.masterGain.connect(context.destination);
   }
 
-  /**
-   * Updates the scrubber from the latest pointer position mapped onto the
-   * word's sound group spans.
-   */
-  public update(location: PointerSpanLocation, nowMs = performance.now()): void {
+  public update(location: PointerSpanLocation): void {
     if (this.isDisposed) return;
 
-    const { span, audioTimeSec } = location;
-    const prevGroupIndex = this.currentSpan?.groupIndex ?? null;
-    const enteredNewGroup = prevGroupIndex !== span.groupIndex;
-
-    this.lastPointerMoveMs = nowMs;
-    this.currentSpan = span;
-
-    // Silent E: chime once on entry, pause grain stream cleanly.
-    if (span.isSilent) {
-      this.stopGrainLoop();
-      if (this.lastSilentGroupIndex !== span.groupIndex) {
-        this.lastSilentGroupIndex = span.groupIndex;
-        this.onSilentBell();
-      }
+    const { span } = location;
+    if (this.activeGroupIndex === span.groupIndex) {
       return;
     }
-    this.lastSilentGroupIndex = null;
+    this.activeGroupIndex = span.groupIndex;
 
-    if (!span.segment || audioTimeSec === null) return;
+    if (span.isSilent) {
+      this.fadeOutActiveVoice(0.024);
+      this.onSilentBell();
+      return;
+    }
+
+    if (!span.segment) return;
     const [segStart, segEnd] = span.segment;
 
-    // Stop consonants (d, g, b, p, t, k, ch, j, kw, ks):
-    // Play the natural coarticulated burst/release cleanly at 1x speed when
-    // entered rather than stretching an impulsive burst.
     if (!span.isContinuous) {
-      this.stopGrainLoop();
-      if (enteredNewGroup || this.lastStopGroupIndex !== span.groupIndex) {
-        this.lastStopGroupIndex = span.groupIndex;
-        this.playStopSegment(span.groupIndex, segStart, segEnd);
-      }
-      return;
-    }
-
-    // Continuous segment (vowels, diphthongs, fricatives, nasals, liquids):
-    this.lastStopGroupIndex = null;
-    this.targetAudioTimeSec = audioTimeSec;
-
-    if (!this.isGrainRunning) {
-      // Seamless handoff from an active initial stop (e.g. d -> o in "dog"):
-      // Let the stop fade briefly while WSOLA picks up right at segStart.
-      const startTime = enteredNewGroup
-        ? Math.max(segStart, Math.min(segEnd, audioTimeSec))
-        : audioTimeSec;
-      this.smoothedAudioTimeSec = startTime;
-      this.fadeOutActiveStop(0.022);
-      this.startGrainLoop(startTime);
+      this.playStopSegment(span.groupIndex, segStart, segEnd);
+    } else {
+      this.playContinuousSegment(span.groupIndex, span.phonemeId, segStart, segEnd);
     }
   }
 
-  /**
-   * Stops playback gracefully with a short fade-out so there are no clicks.
-   */
   public stop(fadeOutMs = 45): void {
     if (this.isDisposed) return;
     this.isDisposed = true;
-    this.stopGrainLoop();
 
     const now = this.context.currentTime;
     const fadeSec = Math.max(0.008, fadeOutMs / 1000);
@@ -460,30 +549,28 @@ export class WordSlideScrubber {
       this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
       this.masterGain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
     } catch {
-      // Ignore Web Audio automation errors on closing contexts.
+      // Ignore automation errors on closing contexts.
     }
 
-    const cleanupDelayMs = Math.ceil(fadeSec * 1000) + 40;
     window.setTimeout(() => {
-      this.hardStopNodes();
+      this.hardStopAll();
       try {
         this.masterGain.disconnect();
       } catch {
-        // Already disconnected.
+        // Ignore.
       }
-    }, cleanupDelayMs);
+    }, Math.ceil(fadeSec * 1000) + 40);
   }
 
   private playStopSegment(groupIndex: number, segStart: number, segEnd: number): void {
     const now = this.context.currentTime;
-    this.fadeOutActiveStop(0.018);
+    this.fadeOutActiveVoice(0.022);
 
     const isFirstGroup = groupIndex === 0;
-    const segDur = Math.max(0.035, segEnd - segStart);
-    const startSec = Math.max(0, segStart - (isFirstGroup ? 0.004 : 0.014));
+    const startSec = Math.max(0, segStart - (isFirstGroup ? 0.004 : 0.016));
     const endSec = Math.min(
       this.buffer.duration,
-      segEnd + (isFirstGroup ? 0.016 : 0.035),
+      segEnd + (isFirstGroup ? 0.016 : 0.038),
     );
     const playDur = Math.max(0.04, endSec - startSec);
 
@@ -503,216 +590,145 @@ export class WordSlideScrubber {
     source.connect(gain);
     gain.connect(this.masterGain);
 
-    this.activeStopSource = source;
-    this.activeStopGain = gain;
-
+    const voice: ActiveVoice = { source, gain };
+    this.activeVoice = voice;
     source.onended = () => {
-      if (this.activeStopSource === source) {
-        this.activeStopSource = null;
-        this.activeStopGain = null;
-      }
+      if (this.activeVoice === voice) this.activeVoice = null;
+      this.fadingVoices.delete(voice);
       try {
         gain.disconnect();
       } catch {
-        // Ignore disconnect errors.
+        // Ignore.
       }
     };
 
     try {
       source.start(now, startSec, playDur + 0.01);
     } catch {
-      // Ignore start failures.
+      if (this.activeVoice === voice) this.activeVoice = null;
     }
-
-    this.prevGrainReadSample = Math.round(
-      Math.min(this.buffer.length - 1, (startSec + segDur * 0.65) * this.sampleRate),
-    );
   }
 
-  private fadeOutActiveStop(fadeSec: number): void {
-    const gain = this.activeStopGain;
-    const source = this.activeStopSource;
-    if (!gain) return;
+  private playContinuousSegment(
+    groupIndex: number,
+    phonemeId: string,
+    segStart: number,
+    segEnd: number,
+  ): void {
+    const now = this.context.currentTime;
+    this.fadeOutActiveVoice(0.024);
+
+    let cached = this.loopCache.get(groupIndex);
+    if (!cached) {
+      const loopData = buildSeamlessLoopSamples(
+        this.samples,
+        this.sampleRate,
+        segStart,
+        segEnd,
+        UNVOICED_CONTINUANTS.has(phonemeId),
+      );
+      cached = createAudioBufferFromLoop(this.context, loopData, this.sampleRate);
+      this.loopCache.set(groupIndex, cached);
+    }
+
+    const source = this.context.createBufferSource();
+    source.buffer = cached.audioBuffer;
+    if (cached.isLoopable) {
+      source.loop = true;
+      source.loopStart = cached.loopStartSec;
+      source.loopEnd = cached.loopEndSec;
+    }
+
+    const gain = this.context.createGain();
+    const fadeIn = 0.014;
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(1, now + fadeIn);
+
+    if (cached.isLoopable) {
+      // Hold smoothly at full volume, then taper off gently like a natural breath
+      // if the child leaves their finger parked indefinitely on one letter.
+      gain.gain.setValueAtTime(1, now + SUSTAIN_HOLD_FULL_SEC);
+      gain.gain.linearRampToValueAtTime(
+        0.0001,
+        now + SUSTAIN_HOLD_FULL_SEC + SUSTAIN_FADE_TAIL_SEC,
+      );
+    }
+
+    source.connect(gain);
+    gain.connect(this.masterGain);
+
+    const voice: ActiveVoice = { source, gain };
+    this.activeVoice = voice;
+    source.onended = () => {
+      if (this.activeVoice === voice) this.activeVoice = null;
+      this.fadingVoices.delete(voice);
+      try {
+        gain.disconnect();
+      } catch {
+        // Ignore.
+      }
+    };
+
+    try {
+      source.start(now);
+      if (cached.isLoopable) {
+        source.stop(now + SUSTAIN_HOLD_FULL_SEC + SUSTAIN_FADE_TAIL_SEC + 0.03);
+      }
+    } catch {
+      if (this.activeVoice === voice) this.activeVoice = null;
+    }
+  }
+
+  private fadeOutActiveVoice(fadeSec: number): void {
+    const voice = this.activeVoice;
+    if (!voice) return;
+    this.activeVoice = null;
+    this.fadingVoices.add(voice);
+
     const now = this.context.currentTime;
     try {
-      gain.gain.cancelScheduledValues(now);
-      gain.gain.setValueAtTime(gain.gain.value, now);
-      gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+      voice.gain.gain.cancelScheduledValues(now);
+      voice.gain.gain.setValueAtTime(voice.gain.gain.value, now);
+      voice.gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
     } catch {
       // Ignore automation errors.
     }
-    if (source) {
-      try {
-        source.stop(now + fadeSec + 0.015);
-      } catch {
-        // Already stopped.
-      }
-    }
-    this.activeStopGain = null;
-    this.activeStopSource = null;
-  }
-
-  private startGrainLoop(initialAudioTimeSec: number): void {
-    if (this.isDisposed) return;
-    this.isGrainRunning = true;
-    this.nextGrainCtxTime = this.context.currentTime + 0.006;
-    this.prevGrainReadSample = Math.round(initialAudioTimeSec * this.sampleRate);
-
-    this.scheduleGrains();
-    if (this.schedulerTimer === null) {
-      this.schedulerTimer = window.setInterval(() => {
-        this.scheduleGrains();
-      }, SCHEDULER_INTERVAL_MS);
+    try {
+      voice.source.stop(now + fadeSec + 0.015);
+    } catch {
+      // Already stopped.
     }
   }
 
-  private stopGrainLoop(): void {
-    this.isGrainRunning = false;
-    if (this.schedulerTimer !== null) {
-      window.clearInterval(this.schedulerTimer);
-      this.schedulerTimer = null;
-    }
-  }
-
-  private scheduleGrains(): void {
-    if (this.isDisposed || !this.isGrainRunning || !this.currentSpan?.segment) {
-      return;
-    }
-
-    const now = this.context.currentTime;
-    const nowMs = performance.now();
-    const idleMs = nowMs - this.lastPointerMoveMs;
-
-    // Gentle auto-taper if the finger stays completely motionless on one spot.
-    let idleGain = 1;
-    if (idleMs > IDLE_HOLD_SILENCE_MS) {
-      return;
-    } else if (idleMs > IDLE_HOLD_SOFTEN_MS) {
-      const t = (idleMs - IDLE_HOLD_SOFTEN_MS) / (IDLE_HOLD_SILENCE_MS - IDLE_HOLD_SOFTEN_MS);
-      idleGain = Math.max(0.001, 1 - t);
-    }
-
-    const [segStart, segEnd] = this.currentSpan.segment;
-    const segDur = Math.max(0.04, segEnd - segStart);
-    const hopSamples = Math.max(64, Math.round(GRAIN_HOP_SEC * this.sampleRate));
-    const grainLenSamples = hopSamples * 2;
-    const hopSecExact = hopSamples / this.sampleRate;
-    const grainDurSec = grainLenSamples / this.sampleRate;
-    const compareLen = Math.max(32, Math.round(WSOLA_COMPARE_SEC * this.sampleRate));
-    const compareOffset = Math.max(0, Math.floor((hopSamples - compareLen) / 2));
-    const searchRadiusSamples = Math.round(WSOLA_SEARCH_RADIUS_SEC * this.sampleRate);
-
-    // Safe sustain core so pausing near an edge sustains the clean interior of
-    // the vowel/continuant rather than repeating an edge transition.
-    const edgeMargin = Math.min(0.024, segDur * 0.14);
-    const coreStartSec = Math.min(segEnd - 0.02, segStart + edgeMargin);
-    const coreEndSec = Math.max(coreStartSec + 0.015, segEnd - edgeMargin);
-
-    if (this.nextGrainCtxTime < now) {
-      this.nextGrainCtxTime = now + 0.004;
-    }
-
-    const maxPlayableSample = Math.max(0, this.samples.length - grainLenSamples - 1);
-    const minSample = Math.max(
-      0,
-      Math.min(maxPlayableSample, Math.round(segStart * this.sampleRate)),
-    );
-    const maxSample = Math.max(
-      minSample,
-      Math.min(
-        maxPlayableSample,
-        Math.round((segEnd - grainDurSec * 0.45) * this.sampleRate),
-      ),
-    );
-
-    while (this.nextGrainCtxTime < now + LOOKAHEAD_SEC) {
-      // Smoothly follow pointer target time to prevent touch-jitter warble.
-      const followAlpha = 0.30;
-      this.smoothedAudioTimeSec +=
-        (this.targetAudioTimeSec - this.smoothedAudioTimeSec) * followAlpha;
-
-      const desiredSec =
-        idleMs > 75
-          ? Math.min(coreEndSec, Math.max(coreStartSec, this.smoothedAudioTimeSec))
-          : this.smoothedAudioTimeSec;
-
-      const targetSample = Math.min(
-        maxSample,
-        Math.max(minSample, Math.round(desiredSec * this.sampleRate)),
-      );
-
-      let readSample = targetSample;
-      if (this.prevGrainReadSample >= 0) {
-        const naturalNext = this.prevGrainReadSample + hopSamples;
-        readSample = findBestWsolaOffset(
-          this.samples,
-          naturalNext,
-          targetSample,
-          compareLen,
-          searchRadiusSamples,
-          minSample,
-          maxSample,
-          compareOffset,
-        );
-      }
-
-      emitWindowedGrain(
-        this.context,
-        this.masterGain,
-        this.samples,
-        this.sampleRate,
-        readSample,
-        grainLenSamples,
-        this.nextGrainCtxTime,
-        idleGain,
-        this.activeGrainSources,
-      );
-
-      this.prevGrainReadSample = readSample;
-      this.nextGrainCtxTime += hopSecExact;
-    }
-  }
-
-  private hardStopNodes(): void {
-    for (const source of this.activeGrainSources) {
+  private hardStopAll(): void {
+    const voices = [...this.fadingVoices];
+    if (this.activeVoice) voices.push(this.activeVoice);
+    this.activeVoice = null;
+    this.fadingVoices.clear();
+    for (const v of voices) {
       try {
-        source.stop();
+        v.source.stop();
       } catch {
-        // Already stopped.
+        // Ignore.
       }
       try {
-        source.disconnect();
+        v.gain.disconnect();
       } catch {
-        // Already disconnected.
+        // Ignore.
       }
-    }
-    this.activeGrainSources.clear();
-    if (this.activeStopSource) {
-      try {
-        this.activeStopSource.stop();
-      } catch {
-        // Already stopped.
-      }
-      this.activeStopSource = null;
-    }
-    if (this.activeStopGain) {
-      try {
-        this.activeStopGain.disconnect();
-      } catch {
-        // Already disconnected.
-      }
-      this.activeStopGain = null;
     }
   }
 }
 
+const phonemeLoopCache = new WeakMap<AudioBuffer, CachedLoopBuffer>();
+
 /**
- * Fallback continuous phoneme scrubber for made-up / unrecognized words or
- * manually overridden phoneme variants.
+ * Fallback continuous phoneme slide scrubber for made-up / unrecognized words
+ * or manually overridden phoneme variants.
  *
- * Plays each phoneme cleanly on entry and, for continuous phonemes (vowels,
- * s, f, m, n, l, r, v, z, sh, th, ng), smoothly sustains the steady core via
- * exact-COLA WSOLA while the child slides slowly across the tile.
+ * Uses the exact same native C++ pitch-locked seamless looping engine as
+ * WordSlideScrubber so holding on any continuous phoneme (vowels, s, f, m, n,
+ * l, r, v, z, sh, th, ng) is 100% smooth and stutter-free.
  */
 export class PhonemeSlideScrubber {
   private readonly context: AudioContext;
@@ -723,17 +739,8 @@ export class PhonemeSlideScrubber {
   private isDisposed = false;
   private activeGroupIndex: number | null = null;
   private activeToken = 0;
-  private currentBuffer: AudioBuffer | null = null;
-  private currentSamples: Float32Array | null = null;
-  private currentIsContinuous = false;
-  private schedulerTimer: number | null = null;
-  private activeGrainSources = new Set<AudioBufferSourceNode>();
-  private activeOneShotSource: AudioBufferSourceNode | null = null;
-  private activeOneShotGain: GainNode | null = null;
-  private nextGrainCtxTime = 0;
-  private prevGrainReadSample = -1;
-  private reachedCore = false;
-  private lastMoveMs = 0;
+  private activeVoice: ActiveVoice | null = null;
+  private fadingVoices = new Set<ActiveVoice>();
 
   constructor(
     context: AudioContext,
@@ -749,9 +756,8 @@ export class PhonemeSlideScrubber {
     this.masterGain.connect(context.destination);
   }
 
-  public update(location: PointerSpanLocation, nowMs = performance.now()): void {
+  public update(location: PointerSpanLocation): void {
     if (this.isDisposed) return;
-    this.lastMoveMs = nowMs;
 
     const { span } = location;
     if (this.activeGroupIndex === span.groupIndex) {
@@ -761,8 +767,7 @@ export class PhonemeSlideScrubber {
     this.activeToken += 1;
     const token = this.activeToken;
 
-    this.stopCurrentGrainLoop();
-    this.fadeOutOneShot(0.032);
+    this.fadeOutActiveVoice(0.028);
 
     if (span.isSilent) {
       this.onSilentBell();
@@ -771,14 +776,13 @@ export class PhonemeSlideScrubber {
 
     void this.loadPhoneme(span.phonemeId).then((buffer) => {
       if (this.isDisposed || this.activeToken !== token || !buffer) return;
-      this.startPhoneme(buffer, span.isContinuous);
+      this.startPhoneme(buffer, span.phonemeId, span.isContinuous);
     });
   }
 
   public stop(fadeOutMs = 45): void {
     if (this.isDisposed) return;
     this.isDisposed = true;
-    this.stopCurrentGrainLoop();
 
     const now = this.context.currentTime;
     const fadeSec = Math.max(0.008, fadeOutMs / 1000);
@@ -791,22 +795,7 @@ export class PhonemeSlideScrubber {
     }
 
     window.setTimeout(() => {
-      for (const source of this.activeGrainSources) {
-        try {
-          source.stop();
-          source.disconnect();
-        } catch {
-          // Ignore.
-        }
-      }
-      this.activeGrainSources.clear();
-      if (this.activeOneShotSource) {
-        try {
-          this.activeOneShotSource.stop();
-        } catch {
-          // Ignore.
-        }
-      }
+      this.hardStopAll();
       try {
         this.masterGain.disconnect();
       } catch {
@@ -815,172 +804,113 @@ export class PhonemeSlideScrubber {
     }, Math.ceil(fadeSec * 1000) + 40);
   }
 
-  private startPhoneme(buffer: AudioBuffer, isContinuous: boolean): void {
-    this.currentBuffer = buffer;
-    this.currentSamples = buffer.getChannelData(0);
-    this.currentIsContinuous = isContinuous;
-
-    // For stops or very short buffers, play a clean one-shot.
-    if (!isContinuous || buffer.duration < 0.14) {
-      this.playOneShot(buffer);
-      return;
-    }
-
-    // For continuous phonemes, play cleanly through the onset and sustain
-    // the steady center core with exact-COLA WSOLA grains.
-    this.nextGrainCtxTime = this.context.currentTime + 0.006;
-    this.prevGrainReadSample = Math.round(
-      Math.min(0.02, buffer.duration * 0.08) * buffer.sampleRate,
-    );
-    this.reachedCore = false;
-
-    this.schedulePhonemeGrains();
-    this.schedulerTimer = window.setInterval(() => {
-      this.schedulePhonemeGrains();
-    }, SCHEDULER_INTERVAL_MS);
-  }
-
-  private playOneShot(buffer: AudioBuffer): void {
+  private startPhoneme(
+    buffer: AudioBuffer,
+    phonemeId: string,
+    isContinuous: boolean,
+  ): void {
     const now = this.context.currentTime;
     const source = this.context.createBufferSource();
-    source.buffer = buffer;
-
     const gain = this.context.createGain();
+
+    let isLooping = false;
+    if (isContinuous && buffer.duration >= 0.12) {
+      let cached = phonemeLoopCache.get(buffer);
+      if (!cached) {
+        const samples = buffer.getChannelData(0);
+        const loopData = buildSeamlessLoopSamples(
+          samples,
+          buffer.sampleRate,
+          0.012,
+          Math.max(0.06, buffer.duration - 0.02),
+          UNVOICED_CONTINUANTS.has(phonemeId),
+        );
+        cached = createAudioBufferFromLoop(this.context, loopData, buffer.sampleRate);
+        phonemeLoopCache.set(buffer, cached);
+      }
+      source.buffer = cached.audioBuffer;
+      if (cached.isLoopable) {
+        source.loop = true;
+        source.loopStart = cached.loopStartSec;
+        source.loopEnd = cached.loopEndSec;
+        isLooping = true;
+      }
+    } else {
+      source.buffer = buffer;
+    }
+
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(1, now + 0.008);
+    gain.gain.linearRampToValueAtTime(1, now + 0.012);
+    if (isLooping) {
+      gain.gain.setValueAtTime(1, now + SUSTAIN_HOLD_FULL_SEC);
+      gain.gain.linearRampToValueAtTime(
+        0.0001,
+        now + SUSTAIN_HOLD_FULL_SEC + SUSTAIN_FADE_TAIL_SEC,
+      );
+    }
 
     source.connect(gain);
     gain.connect(this.masterGain);
 
-    this.activeOneShotSource = source;
-    this.activeOneShotGain = gain;
+    const voice: ActiveVoice = { source, gain };
+    this.activeVoice = voice;
     source.onended = () => {
-      if (this.activeOneShotSource === source) {
-        this.activeOneShotSource = null;
-        this.activeOneShotGain = null;
-      }
-    };
-    try {
-      source.start(now);
-    } catch {
-      // Ignore.
-    }
-  }
-
-  private fadeOutOneShot(fadeSec: number): void {
-    if (!this.activeOneShotGain) return;
-    const gain = this.activeOneShotGain;
-    const source = this.activeOneShotSource;
-    const now = this.context.currentTime;
-    try {
-      gain.gain.cancelScheduledValues(now);
-      gain.gain.setValueAtTime(gain.gain.value, now);
-      gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
-    } catch {
-      // Ignore.
-    }
-    if (source) {
+      if (this.activeVoice === voice) this.activeVoice = null;
+      this.fadingVoices.delete(voice);
       try {
-        source.stop(now + fadeSec + 0.015);
+        gain.disconnect();
       } catch {
         // Ignore.
       }
-    }
-    this.activeOneShotGain = null;
-    this.activeOneShotSource = null;
-  }
+    };
 
-  private stopCurrentGrainLoop(): void {
-    if (this.schedulerTimer !== null) {
-      window.clearInterval(this.schedulerTimer);
-      this.schedulerTimer = null;
-    }
-    this.currentBuffer = null;
-    this.currentSamples = null;
-    this.currentIsContinuous = false;
-  }
-
-  private schedulePhonemeGrains(): void {
-    if (
-      this.isDisposed ||
-      !this.currentBuffer ||
-      !this.currentSamples ||
-      !this.currentIsContinuous
-    ) {
-      return;
-    }
-
-    const buffer = this.currentBuffer;
-    const samples = this.currentSamples;
-    const sr = buffer.sampleRate;
-    const now = this.context.currentTime;
-    const idleMs = performance.now() - this.lastMoveMs;
-
-    let level = 1;
-    if (idleMs > IDLE_HOLD_SILENCE_MS) return;
-    if (idleMs > IDLE_HOLD_SOFTEN_MS) {
-      const t = (idleMs - IDLE_HOLD_SOFTEN_MS) / (IDLE_HOLD_SILENCE_MS - IDLE_HOLD_SOFTEN_MS);
-      level = Math.max(0.001, 1 - t);
-    }
-
-    const hopSamples = Math.max(64, Math.round(GRAIN_HOP_SEC * sr));
-    const grainLenSamples = hopSamples * 2;
-    const hopSecExact = hopSamples / sr;
-    const compareLen = Math.max(32, Math.round(WSOLA_COMPARE_SEC * sr));
-    const compareOffset = Math.max(0, Math.floor((hopSamples - compareLen) / 2));
-    const searchRadius = Math.round(WSOLA_SEARCH_RADIUS_SEC * sr);
-
-    const maxPlayableSample = Math.max(0, samples.length - grainLenSamples - 1);
-    const coreStartSample = Math.min(
-      maxPlayableSample,
-      Math.round(buffer.duration * 0.28 * sr),
-    );
-    const coreEndSample = Math.max(
-      coreStartSample,
-      Math.min(maxPlayableSample, Math.round(buffer.duration * 0.62 * sr)),
-    );
-    const coreMidSample = Math.round((coreStartSample + coreEndSample) / 2);
-
-    if (this.nextGrainCtxTime < now) {
-      this.nextGrainCtxTime = now + 0.004;
-    }
-
-    while (this.nextGrainCtxTime < now + LOOKAHEAD_SEC) {
-      const naturalNext = this.prevGrainReadSample + hopSamples;
-
-      let targetSample: number;
-      if (!this.reachedCore && naturalNext < coreEndSample) {
-        targetSample = naturalNext;
-      } else {
-        this.reachedCore = true;
-        targetSample = coreMidSample;
+    try {
+      source.start(now);
+      if (isLooping) {
+        source.stop(now + SUSTAIN_HOLD_FULL_SEC + SUSTAIN_FADE_TAIL_SEC + 0.03);
       }
+    } catch {
+      if (this.activeVoice === voice) this.activeVoice = null;
+    }
+  }
 
-      const readSample = findBestWsolaOffset(
-        samples,
-        naturalNext,
-        targetSample,
-        compareLen,
-        searchRadius,
-        this.reachedCore ? coreStartSample : 0,
-        maxPlayableSample,
-        compareOffset,
-      );
+  private fadeOutActiveVoice(fadeSec: number): void {
+    const voice = this.activeVoice;
+    if (!voice) return;
+    this.activeVoice = null;
+    this.fadingVoices.add(voice);
 
-      emitWindowedGrain(
-        this.context,
-        this.masterGain,
-        samples,
-        sr,
-        readSample,
-        grainLenSamples,
-        this.nextGrainCtxTime,
-        level,
-        this.activeGrainSources,
-      );
+    const now = this.context.currentTime;
+    try {
+      voice.gain.gain.cancelScheduledValues(now);
+      voice.gain.gain.setValueAtTime(voice.gain.gain.value, now);
+      voice.gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+    } catch {
+      // Ignore automation errors.
+    }
+    try {
+      voice.source.stop(now + fadeSec + 0.015);
+    } catch {
+      // Already stopped.
+    }
+  }
 
-      this.prevGrainReadSample = readSample;
-      this.nextGrainCtxTime += hopSecExact;
+  private hardStopAll(): void {
+    const voices = [...this.fadingVoices];
+    if (this.activeVoice) voices.push(this.activeVoice);
+    this.activeVoice = null;
+    this.fadingVoices.clear();
+    for (const v of voices) {
+      try {
+        v.source.stop();
+      } catch {
+        // Ignore.
+      }
+      try {
+        v.gain.disconnect();
+      } catch {
+        // Ignore.
+      }
     }
   }
 }

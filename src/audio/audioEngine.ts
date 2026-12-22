@@ -614,19 +614,13 @@ export async function playSlowThenBlend(
             });
             await waitMs(Math.max(190, Math.min(300, (segEnd - segStart) * 1000 + 110)));
           } else {
-            // Smoothly sweep across the continuous sound (~360ms).
-            const steps = 10;
-            const totalMs = 360;
-            for (let s = 0; s <= steps; s++) {
-              const u = s / steps;
-              scrubber.update({
-                groupIndex: span.groupIndex,
-                span,
-                progressInGroup: u,
-                audioTimeSec: segStart + (segEnd - segStart) * u,
-              });
-              if (s < steps) await waitMs(totalMs / steps);
-            }
+            scrubber.update({
+              groupIndex: span.groupIndex,
+              span,
+              progressInGroup: 0.5,
+              audioTimeSec: (segStart + segEnd) * 0.5,
+            });
+            await waitMs(380);
           }
         }
       } finally {
